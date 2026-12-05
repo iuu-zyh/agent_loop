@@ -432,16 +432,37 @@ grep -rn 'TODO\|FIXME\|临时\|PROBE\|XXX\|调试用' \
 **仓库只有一个**：<https://github.com/iuu-zyh/agent_loop>，默认分支 `full-source`。
 不要另开「干净副本」再推。
 
-**维护者 / 协作者（有 Write 权限，可直接推 `full-source`）**
+**内部开发（有 Write 权限）**
+
+一功能一分支。**不要直接在主分支上改，也不要留未提交改动跨会话**——未提交改动不属于任何分支，
+别人在共享工作区执行一次 `git add -A` 就会把它卷进自己的提交（12-05 已发生过）。
 
 ```bash
-git status                                # 必须干净
-python scripts/dev/check_no_secrets.py    # 必须 0 命中
-git add -A
-git diff --cached --stat
+# 开工：把本地主分支拉到远程最新，再以它为基准开分支
+git switch master
+git pull --ff-only                      # master 跟踪 origin/full-source
+git switch -c fix/<事项>                 # 或 feat/<事项>
+
+# 开发：一个可验证的单元提交一次
+python3 scripts/dev/run_tests_for.py --changed
+git add <只加本次改动的文件>               # 不要用 -A 扫别人的未提交改动
+git diff --cached --stat                # 出现不是自己改的文件 ⇒ 停下
 git commit -m "<类型>: <为什么>"
-git push                                  # master 已跟踪 origin/full-source
+
+# 收尾：回主分支合并、推送
+git switch master
+git pull --ff-only                      # 确认远程没有别人新推的东西
+git merge --no-ff fix/<事项>             # 保留"合并过一个功能"的边界
+git push
+git branch -d fix/<事项>
 ```
+
+三条硬约束：
+
+- **同一个工作目录同一时间只允许一个会话操作分支**。要并行开发，用
+  `git worktree add ../agent_loop-<事项> <分支>` 开独立目录，不要在共享目录里来回切。
+- 切分支前 `git status` 必须干净，否则未提交改动会跟着切过去。
+- 提交前 `python scripts/dev/check_no_secrets.py` 必须 0 命中。
 
 一功能一提交；提交信息写「为什么」，不写「改了哪几行」。
 
