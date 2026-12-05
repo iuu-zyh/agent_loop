@@ -1,5 +1,13 @@
 # 开发日志
 
+## 2026-12-05 · 好感负值写入 / 书籍秘籍可见 / 索要灵石上限
+
+- 好感未知哨兵由 `-1` 改为 `int.MinValue`：负好感是 `-300..-1` 的合法值域，旧写法把"已结怨"误判成"读不到"，`add_intim` 在负好感下整笔不落刀，结果恒显示"实得 0、档位系数吃光"。
+- 背包取名改为 `propsItem.name → propsInfoBase.name → MartialData.martialInfo.name` 三级：反编确认秘籍 `propsID=0`、`ItemProps` 无 0 号行，`propsItem` 恒为 null，旧代码直接跳过整类书。
+- 背包分类按实际 `ItemProps.type` 修正为 1丹药 / 2秘籍 / 3装备 / 5材料 / 其余其他，货币(0)不再混入分类（旧版把材料塞进"其他"）。
+- `item_acquire` 讨要数量上限 9999 → 99999999（灵石即金额），`items` 形态同步放宽。
+- C# Release 编译 0 错误；新增 `tests/test_inventory_books_contract.py`，好感接线契约同步更新，定向测试 19 项通过。已部署 DLL 与 Nuitka exe（md5 `69f8fca2…` / `4bb25c82…`），待实机复现确认。详见 [journal](journal/2026-12-05-好感负值与秘籍可见/README.md)。
+
 ## 2026-11-27 · v1.2.5（战斗生成识别修复）
 
 - 将队友控制器识别移至无布尔参数的 NPC 初始化入口，生成命令成功结束后登记实际参战身份，保留死亡及战后处理；嵌套调用、异常与重读均隔离识别范围。

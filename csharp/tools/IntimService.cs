@@ -12,10 +12,14 @@ namespace AgentLoopBridge
 {
     internal static class IntimService
     {
-        /// <summary>取某人对某人的好感（读不到给 -1 = 未知，绝不冒充 0）。</summary>
+        /// <summary>取某人对某人的好感（读不到给 int.MinValue = 未知，绝不冒充任何合法值）。
+        ///
+        /// ★ 哨兵不能用 -1 ★：好感有 -300..-1 的合法负值域（`RoleClose` 负侧同样五档），
+        /// 用 -1 会把"已结怨"误读成"读不到"，`ApplyIntim` 据此整笔不落刀 ——
+        /// 表现就是负好感下提升好感恒显示"实得 0、系数吃光"（12-05 用户反馈）。</summary>
         internal static int IntimBetween(WorldUnitBase a, WorldUnitBase b)
         {
-            try { return (int)a.data.unitData.relationData.GetIntim(b); } catch { return -1; }
+            try { return (int)a.data.unitData.relationData.GetIntim(b); } catch { return int.MinValue; }
         }
 
         // ============ 好感写入层（10-12 建；**10-15 改口径：引擎换算、我们只回读**）============
@@ -123,7 +127,7 @@ namespace AgentLoopBridge
             try { oid = (string)other.data.unitData.unitID; } catch { }
             if (string.IsNullOrEmpty(oid)) return int.MinValue;
             int before = IntimBetween(holder, other);
-            if (before < 0) return int.MinValue;
+            if (before == int.MinValue) return int.MinValue;
             var rel = holder.data.unitData.relationData;
             try
             {
@@ -173,7 +177,7 @@ namespace AgentLoopBridge
             if (o == null || key == null) return;
             PutIntim(o, key, delta);
             int after = IntimBetween(holder, other);
-            if (after >= 0) o[key + "_after"] = after;
+            if (after != int.MinValue) o[key + "_after"] = after;
         }
 
         /// <summary>赠礼一次的好感副作用：**收礼方对送礼方** +（配表值）。返回实得 Δ。</summary>

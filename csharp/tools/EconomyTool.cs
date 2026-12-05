@@ -314,7 +314,7 @@ namespace AgentLoopBridge
                             // 原生实得（含 RoleClose 系数衰减），供真机核对配表基准值。
                             int want = IntimService.GiftIntimValue();
                             int after = IntimService.IntimBetween(player, wub);
-                            int got = intimBeforeNative >= 0 ? after - intimBeforeNative : int.MinValue;
+                            int got = intimBeforeNative != int.MinValue ? after - intimBeforeNative : int.MinValue;
                             ModMain.P("[Give] 好感探针 原生赠礼 收礼方对送礼方 " + intimBeforeNative + "→" + after
                                       + "（Δ" + got + "；配表 closeParaA=" + want
                                       + (recv > 0 && got != int.MinValue && got != want ? "，差额由 RoleClose 系数换算" : "")
@@ -571,7 +571,7 @@ namespace AgentLoopBridge
                 {
                     ModMain.P("[Give] 好感探针 多件直写 收礼方对送礼方 " + rBefore + "→" + rAfter
                               + "（请求 +" + want + "＝配表 closeParaA；实得 " + got + "）"
-                              + (rBefore >= 0 && got != want ? "｜差额由 RoleClose 系数换算（好感越高实得越少）" : "")
+                              + (rBefore != int.MinValue && got != want ? "｜差额由 RoleClose 系数换算（好感越高实得越少）" : "")
                               + "；送礼方对收礼方 " + gBefore + "（未动）");
                 }
                 catch { }

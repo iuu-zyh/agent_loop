@@ -316,7 +316,7 @@ ITEM_ACQUIRE: Dict[str, Any] = {
                 "target": {"type": "string", "description": "可选。被偷/被讨的人的真名（须与你同处一地）。不填 = 玩家（弹原生窗，**别填「玩家」二字**）；填其他 NPC：讨要为提出（对方交付才算）、偷窃直接生效"},
                 "op": {"type": "string", "enum": ["steal_item", "ask_for"], "description": "steal_item=偷窃 ask_for=讨要"},
                 "item_name": {"type": "string", "description": "中文名（取自 inspect_unit inventory 的 props）；收/讨灵石就填「灵石」，灵石只能配 ask_for。**单件用它，多样改用 items**"},
-                "count": {"type": "integer", "minimum": 1, "maximum": 9999, "default": 1, "description": "仅 op=ask_for 时传入（同一件物品的数量）；steal_item 为整栈偷取，不要传"},
+                "count": {"type": "integer", "minimum": 1, "maximum": 99999999, "default": 1, "description": "仅 op=ask_for 时传入（数量；灵石填金额）；steal_item 为整栈偷取，不要传"},
                 "items": {
                         "type": "array",
                         "description": "仅 op=ask_for：一次讨/收多样东西（≥2 项；可混灵石）。原生接口一次只吃一件，多件走我方确认窗（玩家点「给他」才转移，整笔计）",
@@ -324,7 +324,7 @@ ITEM_ACQUIRE: Dict[str, Any] = {
                             "type": "object",
                             "properties": {
                                 "item_name": {"type": "string", "description": "道具中文名（如 丹药）或 灵石"},
-                                "count": {"type": "integer", "minimum": 1, "maximum": 99999, "default": 1},
+                                "count": {"type": "integer", "minimum": 1, "maximum": 99999999, "default": 1},
                             },
                             "required": ["item_name"],
                             "additionalProperties": False,

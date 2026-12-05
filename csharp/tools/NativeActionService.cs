@@ -149,8 +149,8 @@ namespace AgentLoopBridge
                             // 探针：双修好感由原生配表自算，我们只记录实得（真机核对用，不落刀）
                             try
                             {
-                                int d1 = intimNpcBefore >= 0 ? IntimService.IntimBetween(npc, g.world.playerUnit) - intimNpcBefore : int.MinValue;
-                                int d2 = intimPlayerBefore >= 0 ? IntimService.IntimBetween(g.world.playerUnit, npc) - intimPlayerBefore : int.MinValue;
+                                int d1 = intimNpcBefore != int.MinValue ? IntimService.IntimBetween(npc, g.world.playerUnit) - intimNpcBefore : int.MinValue;
+                                int d2 = intimPlayerBefore != int.MinValue ? IntimService.IntimBetween(g.world.playerUnit, npc) - intimPlayerBefore : int.MinValue;
                                 ModMain.P("[Intim] 双修探针（原生 RoleTrains.closeAddMin/Max 自算，未落刀）：NPC对玩家Δ=" + d1 + " 玩家对NPCΔ=" + d2);
                             }
                             catch { }
@@ -184,23 +184,40 @@ namespace AgentLoopBridge
                         //     它 `Init` 按距离算 `day`（61 格 ⇒ 15 天），`Create` 只看 `day>0` 就扣，
                         //     **即使 `OnCreate` 走的是瞬移分支**。已改用 `UnitActionSetPoint`（day 恒 0）。
                         //
-                        //   ⚠ 两条**曾被写在这里、现已证伪**的结论，留一行防止重犯：
-                        //     · "整月边界（roundDayResidue==0）导致拒绝" —— 假的，见 §文档「踩坑」；
+                        //   ⚠ 两条曾经的误判，留一行防止重犯：
                         //     · "`ok=false` 表示他还没走到你跟前" —— 假的，MovePoint 当时返回 **true**。
+                        //     · "整月边界不存在" —— **也不对**。11-27 补反编：`UnitActionBase::IsDayCost`
+                        //       在余额闸之后还有第二段（`get_roundDayResidue()==0 && day>0 ⇒ return 1`），
+                        //       而 `roundDayResidue = roundDayMax - roundDay`（本月剩余天数，月初最大、月末为 0）。
+                        //       只是 10-22 那次样本先撞了余额闸，不能因此说这条闸不存在。
                         // 真机 11-10：只写"常见原因"玩家看着莫名其妙 —— 把**实际余暇**读出来。
                         // 反编依据不变：论道的门槛是 `IsDayCost(conf.roleDiscovery.costDay=5)`，
                         // 比的就是 `unit.data.unitData.residueDay`；读不到就不写这一段。
-                        string leftDays = "";
+                        // 读数必须真读、真报：11-27 有玩家看到的是 55 天，旧文案却照样断言"余暇不够"。
+                        // 根因是当时把单样本里的 15 当成了满值；`residueDay` 是每个单位各自的额度，
+                        // 由每月 `WorldUnitBase::RoundStart(int day)` 写入，不是固定常数。
+                        // ⇒ 先读出两个数，再决定要不要说"余暇不够"。
+                        int left = -1, need = 5, monthLeft = -1, roundDay = -1;
                         if (op == "lun_dao")
                         {
+                            ReadLunDao(npc, out left, out need, out monthLeft, out roundDay);
                             try
                             {
-                                leftDays = "（他此刻的当月行动余暇：" + npc.data.unitData.residueDay + " 天）";
+                                ModMain.P("[AiAction] lun_dao 被拒：他的当月余暇=" + left + "，论道需要 " + need
+                                          + "，本月剩余=" + monthLeft + " 天（roundDay=" + roundDay + "）");
                             }
                             catch { }
                         }
+                        string leftDays = left < 0 ? ""
+                            : "（读数：他当月余暇 " + left + " 天，论道需要 " + need + " 天，本月还剩 " + monthLeft + " 天）";
+                        string cause = op != "lun_dao" ? ""
+                            : monthLeft == 0
+                                ? "今天是本月最后一天，游戏不允许发起需要占用天数的动作（论道要 " + need + " 天）。明天再来即可。"
+                                : left >= 0 && left < need
+                                    ? "他的行动余暇确实不够（还剩 " + left + " 天，需要 " + need + " 天），过月刷新后再试。"
+                                    : "余暇够，问题不在这里 —— 可能是他身上有禁用或剧情状态。";
                         result = Fail(op + "没能生效：引擎没有接受这次互动动作，画面不会弹出界面。"
-                                    + "常见原因：他当月的行动余暇不够（论道要 5 天）。" + leftDays
+                                    + cause + leftDays
                                     + "换个日子、或先让他休整再来 —— 这不代表对方拒绝");
                     }
                     try { UnityEngine.Debug.Log("[AiAction] " + op + " 完成回调 ok=" + ok + " slot=" + slot
@@ -223,6 +240,17 @@ namespace AgentLoopBridge
                     }
                     DramaGate.Resolve(slot, result);
                 };
+                try
+                {
+                    if (op == "lun_dao")
+                    {
+                        int l, n, m, d;
+                        ReadLunDao(npc, out l, out n, out m, out d);
+                        ModMain.P("[AiAction] lun_dao 尝试：他的当月余暇=" + l + "，需要 " + n
+                                  + "，本月剩余=" + m + " 天（roundDay=" + d + "）");
+                    }
+                }
+                catch { }
                 action.ActionStart(UnhollowerRuntimeLib.DelegateSupport.ConvertDelegate<Il2CppSystem.Action<bool>>(managed));
                 startReturned = true;
                 // 同步回调已给出结论（引擎当场没接）⇒ 不再挂起，直接当普通工具结果返回。
@@ -501,6 +529,19 @@ namespace AgentLoopBridge
         ///   于是写成"月结算期间一律拒"。实际 `0x…486` 是 `xor eax,eax`（放行）。
         ///   教训：看 `jXX <addr>` 必须回查那个地址**实际写了什么**，别靠上下文猜方向。
         /// </summary>
+        /// <summary>
+        /// 论道要用的四个数：该 NPC 的当月余暇、配置 costDay、本月剩余天数、month 内日。
+        /// 每次尝试都要读：11-27 有人读到 55 天，证明"余暇不够"的旧断言只是猜的，必须拿数说话。
+        /// </summary>
+        private static void ReadLunDao(WorldUnitBase npc, out int left, out int need, out int monthLeft, out int roundDay)
+        {
+            left = -1; need = 5; monthLeft = -1; roundDay = -1;
+            try { left = npc.data.unitData.residueDay; } catch { }
+            try { need = int.Parse((string)g.conf.roleDiscovery.costDay); } catch { }
+            try { monthLeft = g.world.run.roundDayResidue; } catch { }
+            try { roundDay = g.world.run.roundDay; } catch { }
+        }
+
         internal static string NativeRefuseWhy(WorldUnitBase unit, object action, string verb = "发起战斗")
         {
             string name = "";

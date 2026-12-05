@@ -104,7 +104,11 @@ def test_write_layer_is_native_only_and_reads_back():
     assert "int actual = after - before;" in b and "return actual;" in b, "没把实得当返回值"
     assert 'ModMain.P("[Intim] ' in b, "写入层没有探针行（真机没法核对配表）"
     assert "SetIntim" not in b, "写入层里出现了 SetIntim（校正口径已废弃）"
-    assert "if (before < 0) return int.MinValue;" in b, "起点读不到时没按「未知」处理（会拿 0 冒充真值算 Δ）"
+    # 未知哨兵必须是 int.MinValue：好感有 -300..-1 的合法负值域，用 -1/0 当"读不到"
+    # 会让负好感下的写入被整笔跳过（12-05 用户报"实得 0、系数吃光"）。
+    assert "catch { return int.MinValue; }" in _src(), "IntimBetween 读不到时没返回 int.MinValue"
+    assert "if (before == int.MinValue) return int.MinValue;" in b, \
+        "起点读不到（int.MinValue）时没按「未知」处理（会拿 0 冒充真值算 Δ）"
 
 
 def test_step_constants_live_in_one_block():

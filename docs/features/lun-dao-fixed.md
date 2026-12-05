@@ -16,7 +16,45 @@
 |---|---|---|
 | ① | 传送用错了 API | `movement:teleport` / `summon` 走的是 `UnitActionMoveNPC` / `UnitActionMovePlayer`——**走路**动作 |
 | ② | 走路按距离收天数，瞬移分支也不免 | `Init` 按两点距离算 `day`（61 格 ⇒ **15 天**）；`Create` **只看 `day > 0` 就扣**，不管 `OnCreate` 走的是瞬移还是真赶路 |
-| ③ | 论道准入看天数 | `Discovery.IsCreate` → `IsDayCost(costDay=5)` 比 `residueDay`；被扣成 0 ⇒ 返回 `1` ⇒ 拒绝 |
+| ③ | 论道准入看天数 | `Discovery.IsCreate` → `IsDayCost(costDay=5)`；**两道闸**：① 该 NPC 的 `residueDay < 5`；② 本月剩余天数 `roundDayResidue == 0`（月末最后一天）。任一成立都返回 `1` ⇒ 拒绝 |
+
+### 1.1 两道闸（11-27 补反编，纠正旧文的"已证伪"）
+
+`UnitActionBase::IsDayCost` @RVA `0x35083E0` 完整逻辑：
+
+```asm
+; ① 余额闸（action.unit 不是玩家时）
+183508451: cmp  [rax+0x38], edi     ; unitData.residueDay vs day(=costDay=5)
+183508454: jl   0x183508501         ; 不够 → return 1
+
+; ② 月界闸（两条分支都会走到）
+183508479: call 0x182A273F0         ; get_roundDayResidue()
+183508480: jne  0x183508486         ; 不为 0 → 放行
+183508482: test edi, edi
+183508484: jg   0x183508501         ; 为 0（月末）且 day>0 → return 1
+```
+
+而 `WorldRunMgr.get_roundDayResidue` @RVA `0x2A273F0` 是 `Clamp(roundDayMax - roundDay, 0, roundDayMax)`，即**本月还剩几天**：
+
+- 月初 `roundDay=0` ⇒ residue 接近满值（29/30），第二道闸**不触发**
+- 月末 `roundDay=roundDayMax` ⇒ residue=0，任何需要天数的动作都被拒
+
+⇒ 旧文把"整月边界"整条标成已证伪是**过头了**：它在 10-22 那次样本里不是原因（余额先不够），但闸本身真实存在。论道在**月末最后一天必败**，哪怕余暇充足。
+
+⇒ `UnitInfoData.residueDay`（+0x38）是**每个单位各自的额度**，由每月 `WorldUnitBase::RoundStart(int day)` 写入入参，不是固定常数。11-27 有玩家读到 **55 天**，说明 15 只是当时那个 NPC 的值，不能当通用满值。
+
+**真机验收（12-05，5年3月31日，月末）**：
+
+```
+[AiAction] lun_dao 尝试：他的当月余暇=32，需要 5，本月剩余=0 天（roundDay=30）
+[AiAction] lun_dao 被拒：他的当月余暇=32，论道需要 5，本月剩余=0 天（roundDay=30）
+[AiAction] lun_dao 完成回调 ok=False
+```
+
+余暇 32 ≥ 5（第一道闸放行）、本月剩余 0（第二道闸拒绝），与反编顺序一致。同一存档 3 月 1 日（`roundDay=0`、剩余 30）余暇 37 时论道成功。失败不扣余暇（32→32），重复尝试不会越试越少。
+
+⇒ 因此「用户报余暇 55 仍失败」的准确解释是**撞了月末闸**，不是余暇不足；文案与日志必须同时给出这两个数，才能一次分清。
+
 
 **静默的来源是第 ③ 步之外的第四件事**：`WorldUnitAIAction1037::ActionStart`@0x45E2210 调完
 `npc.CreateAction(discovery)` **直接 ret，返回码完全不看** —— 只有我们挂的 `onEndCall` 被调成 `false`。
@@ -54,7 +92,7 @@
 | 断言 | 钉的是什么 |
 |---|---|
 | `test_actionstart_false_is_not_reported_as_player_refusal` | 不许把 `CreateAction` 失败说成"玩家婉拒或中途离开" |
-| `test_ok_false_text_mentions_the_real_cause` | 话术必须含「引擎没有接受」+（余暇/天数），四条已证伪的归因**一个都不许写回**（整月边界 / 跨日 / 走到你跟前 / 没走到） |
+| `test_ok_false_text_mentions_the_real_cause` | 话术必须含「引擎没有接受」+（余暇/天数）；不许把**那次样本**的四个误判写回（整月边界 / 跨日 / 走到你跟前 / 没走到）。注意：整月边界与跨日是**引擎里真实存在的第二道闸**，只是不是 10-22 那次失败的原因，详见 §1.1 |
 | `test_native_refuse_why_probes_round_day_residue` | 兜底诊断必须探 `residueDay` |
 | `test_native_refuse_why_does_not_claim_energy_without_evidence` | 没有两个数就不许说"精力不足" |
 | `test_tool_contract_consistency` 的 `"movement": [..., "UnitActionSetPoint"]` | 传送不许退回走路动作 |

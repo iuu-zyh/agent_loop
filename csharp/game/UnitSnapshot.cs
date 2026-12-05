@@ -1347,6 +1347,22 @@ namespace AgentLoopBridge
             catch { return ""; }
         }
 
+        /// <summary>探针：记录"没有 ItemProps 行"的背包栈（秘籍 propsID=0 即属此类，看名字是否取到）。
+        /// 12-05 用户实机核对"书籍类秘籍可见"期间保留；20 条去重封顶，确认后即可删。</summary>
+        private static readonly HashSet<string> _propsNoRowSeen = new HashSet<string>();
+        private static void NotePropsNoRow(int propsId, int propsType, string name)
+        {
+            try
+            {
+                if (_propsNoRowSeen.Count >= 20) return;
+                string k = propsId + "|" + propsType + "|" + (name ?? "");
+                if (!_propsNoRowSeen.Add(k)) return;
+                ModMain.P("[Props] 无 ItemProps 行 propsID=" + propsId + " propsType=" + propsType
+                          + " 名称=" + (name ?? "<空>"));
+            }
+            catch { }
+        }
+
         // @ 标记样本留痕（去重 + 封顶）：只为积累"游戏到底有哪几种标记"的证据，不参与逻辑。
         private static readonly HashSet<string> _tagSeen = new HashSet<string>();
 
@@ -3143,7 +3159,7 @@ namespace AgentLoopBridge
         }
 
         /// <summary>
-        /// 分类背包（主输出）：按 PropsType 分五类（1丹符/2书籍/3装备/4材料/5其他），类内按单价 worth 降序。
+        /// 分类背包（主输出）：按 ItemProps.type 分五类（1丹符/2书籍/3装备/5材料/其余其他），类内按单价 worth 降序。
         /// worth=ConfItemPropsItem.worth（官方悬停出售价实锤 types36:22837）；total=栈总值 worth×count。
         /// 裁剪：各类合计种类 ≤ SmallBagBudget(12) 全显不裁；否则每类取 top inventoryTop，其余聚合进
         /// misc{kinds,pieces,worth}。type=0(Money，灵石) 不进 props——已有 money 字段，避免双列
@@ -3362,14 +3378,37 @@ namespace AgentLoopBridge
                     var p = dyn[i];
                     if (p == null) continue;
                     string n = null;
-                    try { n = p.propsItem.name; } catch { }
+                    try { n = p.propsItem == null ? null : (string)p.propsItem.name; } catch { }
+                    if (string.IsNullOrEmpty(n))
+                    {
+                        // 秘籍（PropsDataType.Martial）的 propsID 恒为 0，ItemProps 里没有 0 号行
+                        // ⇒ propsItem 为 null；书名只在 propsInfoBase / MartialData.martialInfo 里。
+                        try { n = p.propsInfoBase == null ? null : (string)p.propsInfoBase.name; } catch { }
+                    }
+                    if (string.IsNullOrEmpty(n))
+                    {
+                        try
+                        {
+                            var md = ((dynamic)p).To<DataProps.MartialData>();
+                            if (md != null && md.martialInfo != null) n = (string)md.martialInfo.name;
+                        }
+                        catch { }
+                    }
                     if (string.IsNullOrEmpty(n)) continue;
                     string ln = n;
                     try { ln = GameTool.LS(n); } catch { ln = n; }
                     if (string.IsNullOrEmpty(ln)) ln = n;
-                    int type = 5;
-                    try { type = (int)p.propsItem.type; } catch { }
-                    if (type <= 0 || type > 5) type = 5;   // 0=Money 货币不进背包分类；越界归"其他"
+
+                    // 实际配表（ItemProps.type）：1丹药 2秘籍 3装备 5材料，6/7/8 等杂项；**没有 4**。
+                    // 旧版按 1..5 顺序硬编码，把材料(5)错当"其他"、把货币(0)也塞进背包分类。
+                    int rawType = -1, propsType = -1, propsId = -1;
+                    try { rawType = (int)p.propsItem.type; } catch { }
+                    try { propsType = (int)p.propsType; } catch { }
+                    try { propsId = (int)p.propsID; } catch { }
+                    if (rawType == 0) continue;               // 货币（灵石）另走 money 字段，避免同物两列
+                    int type = propsType == 2 ? 2 : rawType;  // 秘籍只能靠 propsType 认
+                    if (type != 1 && type != 2 && type != 3 && type != 5) type = 6;
+                    if (propsType == 2) NotePropsNoRow(propsId, propsType, ln);
 
                     // —— 定向档的筛选放在**算 desc 之前**，筛掉的栈一分钱不花 ——
                     if (targetedCat && !wantTypes.Contains(type)) continue;
@@ -3459,7 +3498,8 @@ namespace AgentLoopBridge
             catch { }
         }
 
-        /// <summary>类别中文名 → PropsType（PropsCatName 的反函数；认不出返回 0）。</summary>
+        /// <summary>类别中文名 → 实际配表大类（ItemProps.type）。★ 真实取值里**没有 4**：
+        /// 1丹药 2秘籍 3装备 5材料，6/7/8 等杂项统一归"其他"(6) —— 别按 1..5 顺序硬编码。</summary>
         private static int PropsCatType(string cat)
         {
             switch ((cat ?? "").Trim())
@@ -3467,13 +3507,13 @@ namespace AgentLoopBridge
                 case "丹符": return 1;
                 case "书籍": return 2;
                 case "装备": return 3;
-                case "材料": return 4;
-                case "其他": return 5;
+                case "材料": return 5;
+                case "其他": return 6;
                 default: return 0;
             }
         }
 
-        /// <summary>PropsType 枚举（0Money/1Pill/2Martial/3Equip/4Material/5Other）→ UI 页签中文名（types41_propstype.txt）。</summary>
+        /// <summary>实际配表大类 → UI 页签中文名（1丹符/2书籍/3装备/5材料/其余其他）。</summary>
         private static string PropsCatName(int type)
         {
             switch (type)
@@ -3481,7 +3521,7 @@ namespace AgentLoopBridge
                 case 1: return "丹符";
                 case 2: return "书籍";
                 case 3: return "装备";
-                case 4: return "材料";
+                case 5: return "材料";
                 default: return "其他";
             }
         }
