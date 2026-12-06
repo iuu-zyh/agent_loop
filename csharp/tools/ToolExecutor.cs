@@ -73,12 +73,13 @@ namespace AgentLoopBridge
         /// 部署了旧 DLL —— 三种情况的共同现象都是 `GetType` 返回 null，一行就能看见。</summary>
         internal static string DescribeLayout()
         {
-            // 顺序 = 文件头那张表（分发器在前，共用件在后）
+            // 顺序 = 文件头那张表（分发器在前，共用件在后；注册表两件在末）
             string[] names =
             {
                 "ToolExecutor", "ToolArgs", "QueryTool", "SectQueryTool", "RelationTool",
                 "MovementTool", "ActionTool", "EconomyTool", "AcquireTool", "TeamTool",
                 "IntimService", "PropsService", "NativeActionService",
+                "ToolRegistryCore", "ToolRegistry",
             };
             var asm = typeof(ToolExecutor).Assembly;
             var ok = new List<string>();
@@ -91,11 +92,12 @@ namespace AgentLoopBridge
             }
 
             var sb = new StringBuilder();
-            sb.Append("工具层 13 类（").Append(ok.Count).Append(" 在册");
+            sb.Append("工具层 ").Append(names.Length).Append(" 类（").Append(ok.Count).Append(" 在册");
             if (miss.Count > 0) sb.Append("，缺 ").Append(miss.Count).Append(" 个 ★旧 DLL 或编译没带上★");
             sb.Append("）：").Append(string.Join(" ", ok.ToArray()));
             if (miss.Count > 0) sb.Append("｜缺失：").Append(string.Join(" ", miss.ToArray()));
-            sb.Append("｜分发 ").Append(_ToolHome.Count).Append(" 个工具名");
+            ToolRegistry.EnsureBuiltin();
+            sb.Append("｜注册 ").Append(ToolRegistry.Core.Count).Append(" 个工具（内置 ").Append(_ToolHome.Count).Append("）");
             return sb.ToString();
         }
 
@@ -149,19 +151,16 @@ namespace AgentLoopBridge
             string thrown = null;
             try
             {
-                switch (name)
+                // 注册表分发（接口层二期）：内置 10 + 扩展工具一律经注册表取执行器。
+                // 新增工具只需注册一份元数据 + 执行器（ToolRegistry.Register），不必再改这里。
+                var executor = ToolRegistry.Executor(name);
+                if (executor != null)
                 {
-                    case "inspect_unit":      res = QueryTool.InspectUnit(args); break;
-                    case "search_units":      res = QueryTool.SearchUnits(args); break;
-                    case "query_world":       res = QueryTool.QueryWorld(args); break;
-                    case "social_relation":   res = RelationTool.SocialRelation(args); break;
-                    case "movement":          res = MovementTool.Movement(args); break;
-                    case "world_ai_action":   res = ActionTool.WorldAiAction(args); break;
-                    case "economy_item":      res = EconomyTool.EconomyItem(args); break;
-                    case "trade":             res = EconomyTool.Trade(args); break;
-                    case "item_acquire":      res = AcquireTool.ItemAcquire(args); break;
-                    case "team":              res = TeamTool.Team(args); break;
-                    default:                  res = Fail("unknown tool: " + name); break;
+                    res = executor.Execute(args);
+                }
+                else
+                {
+                    res = Fail("unknown tool: " + name);
                 }
                 // ★ 查询类结果的**顺带登记**（09-17）：结果里带着 `{name, unit_id}`（从对象上读的
                 //   真身身份），记进全局表后，后续的按名解析（自身段/立绘/工具兜底）就能直接命中。
@@ -291,14 +290,12 @@ namespace AgentLoopBridge
 
         // ---------- 「此刻发不出去」的动作排队（09-24 B 方案；判据/状态机在 DeferredActionCore） ----------
 
-        /// <summary>六个动作工具（会改状态或弹原生窗）：此刻发不出去时**排队**，而不是硬发
-        /// （原生窗会沉进游戏系统队列不出队 → 90 秒静默超时）或失败（用户否掉了"让模型记住稍后重试"）。
-        /// 名单与 Python `tools/schemas.ACTION_TOOLS` 同集合；这里写成白名单是**故意**的：
-        /// 将来新增工具默认走直通（旧行为），不会被静默塞进排队。</summary>
+        /// <summary>动作工具（会改状态或弹原生窗）：此刻发不出去时**排队**，而不是硬发。
+        /// 经注册表元数据判（接口层二期）：内置 10 与改造前白名单同集合；扩展动作工具
+        /// 注册即自动纳入（不必手改清单）。未知工具返回 false（直通，与改造前一致）。</summary>
         private static bool IsActionTool(string name)
         {
-            return name == "social_relation" || name == "movement" || name == "world_ai_action"
-                || name == "economy_item" || name == "trade" || name == "item_acquire";
+            return ToolRegistry.IsAction(name);
         }
 
         /// <summary>读 `op` 参数（缺项 / null / 非字符串一律给空串）。
@@ -360,6 +357,11 @@ namespace AgentLoopBridge
             }
             if (name == "movement") return "位移（" + op + "）";
             if (name == "social_relation") return "与" + who + "处理关系（" + op + "）";
+            // 扩展工具：查注册表动词模板（接口层二期）。内置已在上面各自返回；
+            // 扩展工具注册时给了 Verb 就用它，否则通用兜底。
+            var meta = ToolRegistry.Meta(name);
+            if (meta != null && !string.IsNullOrEmpty(meta.Verb))
+                return string.Format(meta.Verb, who);
             return "对" + who + "发起动作（" + op + "）";
         }
 

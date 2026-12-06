@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 工具注册表纯核（ToolRegistryCore）的单元测试（接口层二期）。
+       与 BattleFlowCoreTests 同款：把零 Unity / 零 Newtonsoft 的纯核当源码链接进来，
+       编成 net8.0 控制台程序，dotnet run 跑断言。
+
+       为什么必须有：注册表驱动忙碌闸/战斗闸/开窗闸，每条规则错在真机上都是静默的
+       （新动作工具被当只读 → 绕过闸门；战斗处置错 → 打两场或 NPC 哑掉）。
+       这里钉的是**行为**：内置元数据与改造前硬编码表逐字一致 + 扩展工具按 kind 自动接线。 -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>ToolRegistryCoreTests</AssemblyName>
+    <RootNamespace>AgentLoopBridge.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>CS1587;CS0649</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 被测源码：与模组编译的是同一个文件，不是副本 -->
+    <Compile Include="..\..\tools\ToolRegistryCore.cs" />
+    <!-- BattleFlowCore 当 oracle：①组逐名比对"内置元数据 Grade == 旧硬编码表" -->
+    <Compile Include="..\..\state\BattleFlowCore.cs" />
+  </ItemGroup>
+
+</Project>

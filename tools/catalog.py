@@ -191,38 +191,66 @@ META_WORDS = (
 # 下发与自检
 # ══════════════════════════════════════════════════════════════════
 
+def _extension_rows() -> List[Dict[str, Any]]:
+    """扩展工具（非内置）声明的目录条目。内置条目仍在 GROUPS，这里只补扩展。
+
+    懒 import 注册表避免循环（registry→builtin_tools→catalog）；调用时注册表已加载。
+    """
+    try:
+        from .registry import REGISTRY
+        out: List[Dict[str, Any]] = []
+        for spec in REGISTRY.all_specs():
+            if not spec.builtin:
+                out.extend(spec.catalog)
+        return out
+    except Exception:
+        return []
+
+
 def payload() -> Dict[str, Any]:
     """给 C# 的纯展示数据（`list_tools` RPC 的 response.data）。
 
     只发 C# 用得上的键 —— `sub` 保留是为了让侧边栏小字能标出「背后是哪个工具」
     （用户要的「工具展示」就是这个）。C# **不据此做任何路由判断**，它只是字。
+    扩展工具声明了 catalog 条目即自动出现在侧边栏（追加一个「扩展」分组）。
     """
-    return {
-        "groups": [
-            {
-                "key": g["key"],
-                "title": g["title"],
-                "items": [
-                    {
-                        "key": it["key"],
-                        "title": it["title"],
-                        "sub": it["sub"],
-                        "mode": it["mode"],
-                        "say": it["say"],
-                    }
-                    for it in g["items"]
-                ],
-            }
-            for g in GROUPS
-        ]
-    }
+    groups = [
+        {
+            "key": g["key"],
+            "title": g["title"],
+            "items": [
+                {
+                    "key": it["key"],
+                    "title": it["title"],
+                    "sub": it["sub"],
+                    "mode": it["mode"],
+                    "say": it["say"],
+                }
+                for it in g["items"]
+            ],
+        }
+        for g in GROUPS
+    ]
+    ext = _extension_rows()
+    if ext:
+        groups.append({
+            "key": "extension",
+            "title": "扩展",
+            "items": [
+                {"key": it["key"], "title": it["title"], "sub": it["sub"],
+                 "mode": it["mode"], "say": it["say"]}
+                for it in ext
+            ],
+        })
+    return {"groups": groups}
 
 
 def rows() -> List[Dict[str, Any]]:
-    """摊平的全部条目（测试与统计用）。"""
+    """摊平的全部条目（测试与统计用）：内置 GROUPS + 扩展工具声明的条目。"""
     out: List[Dict[str, Any]] = []
     for g in GROUPS:
         out.extend(g["items"])
+    out.extend(_extension_rows())
     return out
 
 
@@ -325,11 +353,21 @@ def coverage_problems(tool_order: List[str]) -> List[str]:
     """目录 ↔ `TOOL_ORDER` 的对账：每个工具要么列出、要么在 `UNLISTED` 里写明理由。"""
     have = {it.get("tool") for it in rows()}
     problems: List[str] = []
+    try:
+        from .registry import REGISTRY
+    except Exception:
+        REGISTRY = None
     for name in tool_order:
         if name in have:
             continue
-        if not (UNLISTED.get(name) or "").strip():
-            problems.append("工具 %s 既不在目录里，也没在 UNLISTED 里写明理由" % name)
+        # 内置看 UNLISTED；扩展工具看 spec.unlisted_reason（注册时声明）。
+        reason = (UNLISTED.get(name) or "").strip()
+        if not reason and REGISTRY is not None:
+            spec = REGISTRY.get(name)
+            if spec is not None and not spec.builtin:
+                reason = (spec.unlisted_reason or "").strip()
+        if not reason:
+            problems.append("工具 %s 既不在目录里，也没写明不展示的理由" % name)
     for name in sorted(have):
         if name not in tool_order:
             problems.append("目录里的 %s 在 TOOL_ORDER 里不存在" % name)

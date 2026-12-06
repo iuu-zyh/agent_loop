@@ -22,6 +22,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [`tool-registry.md`](./features/tool-registry.md) | **工具注册表**（接口层一期）：一份 ToolSpec 自动接好全部接线点；新增扩展工具只改一处 |
 | [`team.md`](./features/team.md) | **组队**：气运→条件组→容器直塞；号位 vs 槽位；六条引擎坑 |
 | [`group-chat.md`](./features/group-chat.md) | **群聊**：Room 是什么/不是什么；路线 C；增量投递；四条不变量 |
 | [`npc-duel.md`](./features/npc-duel.md) | **决斗**：三种形态（打玩家 / solo / together）；处置页；收口判据 |
@@ -78,6 +79,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [`plan-interface-layer.md`](plan-interface-layer.md) | 接口层改造：UI 可替换 / 工具即插即用（调研 + 分期方案） |
 | [`plan-sect.md`](plan-sect.md) | 宗门功能计划（752 行） |
 | [`plan-compaction-view.md`](plan-compaction-view.md) | 压缩纪要的展示与修改 |
 | [`plan-team-rescue-dialogue.md`](plan-team-rescue-dialogue.md) | 队友倒下救援窗 |

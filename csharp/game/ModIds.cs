@@ -35,7 +35,9 @@ internal static class ModIds
     //  +180  ~ +189   team 组队邀请窗（同意/不同意）  +0 窗 / +1 同意 / +2 不同意 / +3~9 预留
     //  +190  ~ +199   team 重伤剧情（无选项，纯展示） +0 窗 / +1~9 预留
     //  +200  ~ +209   team 决斗参战确认窗（一起应战/我一个人） +0 窗 / +1 同意 / +2 婉拒 / +3~9 预留
-    //  +180  ~ +989   预留新工具（每工具 10 个，登记后使用）
+    //  +210  ~ +219   NPC 对 NPC 观战挂起忙键（不开窗）
+    //  +220  ~ +229   扩展工具通用确认窗（接口层二期，所有扩展工具共用） +0 窗 / +1 确认 / +2 取消 / +3~9 预留
+    //  +230  ~ +989   预留新工具（每工具 10 个，登记后使用）
     //  +990  ~ +999   实验/临时（禁止进正式分支）
     //  +1000 ~        未来非剧情用途（自定义 conf 条目等，另行规划）
 
@@ -57,6 +59,14 @@ internal static class ModIds
     /// `DramaGate.TryDefer` 的 busy 键用（同一时刻只允许一场观战挂着）。
     /// 放在 +210 段：+200~+209 已归 team 决斗参战，+210 起是本功能。</summary>
     internal const int DramaNpcDuelWatch      = Mod + 210;
+
+    /// <summary>扩展工具**通用确认窗**段（接口层二期）。所有扩展工具共用这一段：
+    /// 窗 = `+220`，确认 = `+221`，取消 = `+222`。正文/按钮文案运行时由
+    /// `ShowDramaService.ShowConfirm` 传入，故一段即可服务任意多个扩展工具。
+    /// ★ 硬前提：ModExcel/DramaDialogue 等配置表必须有本段条目（编辑器导出）——
+    /// 缺条目会静默不开窗 → DramaGate 超时（见 ShowDramaService 头注释）。
+    /// 扩展工具**不得自带新段**（ModExcel 必须编辑器导出，手写炸启动）。</summary>
+    internal const int DramaExtensionBase     = Mod + 220;
 
     // ---------- 经历（RoleLogLocal.xlsx）----------
     //

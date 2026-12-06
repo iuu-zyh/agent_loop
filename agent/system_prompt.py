@@ -139,10 +139,11 @@ class SystemPrompt:
                 "text": "你身处鬼谷八荒世界，用词限于该世界观。",
             }
         # 全局工具：进程启动即注册，scoped 可覆盖/追加（分层分权：SystemPrompt 拥有，DialogueAgent 只读）
+        # 经注册表取工具表 —— 内置 + 扩展工具一并进表（扩展工具注册一份 spec 即自动可见）。
         try:
-            from ..tools.schemas import ALL_TOOL_SCHEMAS
+            from ..tools.registry import REGISTRY
 
-            for schema in ALL_TOOL_SCHEMAS:
+            for schema in REGISTRY.all_schemas():
                 name = schema.get("function", {}).get("name", "")
                 if name not in self.global_layer.tools:
                     self.global_layer.tools[name] = schema
@@ -373,11 +374,11 @@ class SystemPrompt:
             merged_tools.update(layer.tools)
         sections = sorted(merged_sections.values(), key=lambda s: s["order"])
         contexts = sorted(merged_contexts.values(), key=lambda c: c["order"])
-        # 工具按 TOOL_ORDER 排序，未在表中的放末尾（分层分权：SystemPrompt 只排序，不执行）
+        # 工具按注册表顺序排序，未在表中的放末尾（分层分权：SystemPrompt 只排序，不执行）
         try:
-            from ..tools.schemas import TOOL_ORDER as _TOOL_ORDER
+            from ..tools.registry import REGISTRY
 
-            order_index = {n: i for i, n in enumerate(_TOOL_ORDER)}
+            order_index = {n: i for i, n in enumerate(REGISTRY.tool_order())}
             tools = sorted(merged_tools.values(), key=lambda t: order_index.get(t.get("function", {}).get("name", ""), 999))
         except Exception:
             tools = list(merged_tools.values())

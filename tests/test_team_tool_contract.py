@@ -52,24 +52,25 @@ def _code(p: Path) -> str:
 # ---------------------------------------------------------------- A. 接线
 
 def test_tool_is_dispatched():
-    """`switch` 里没有它 = 模型调了直接吃 `unknown tool`。"""
+    """注册表里没有 team 的执行器 = 模型调了直接吃 `unknown tool`。
+    接口层二期：switch 收编进注册表，判据改为注册表执行器接线。"""
+    reg = _read(ROOT / "csharp" / "tools" / "ToolRegistry.cs")
+    assert re.search(r'_executors\["team"\]\s*=\s*new DelegateExecutor\(a => TeamTool\.Team\(a\)\)', reg), \
+        "注册表没接 team 执行器（模型调用会返回 unknown tool）"
     src = _read(EXEC)
-    assert re.search(r'case\s+"team"\s*:\s*res\s*=\s*Team\s*\(\s*args\s*\)', src), \
-        "分发表没接 team（模型调用会返回 unknown tool）"
     assert re.search(r"\sJObject\s+Team\s*\(\s*JObject\s+args\s*\)", src), \
         "Team(args) 方法不存在"
 
 
 def test_tool_is_in_action_watcher():
-    """漏在 `ActionWatcher.ActionTools` 之外 = 组队成功后不自动开对话窗（玩家屏幕上没动静）。
-
-    这是 `trade` 踩过的同类错误（见 test_tool_group_consistency.py 文件头）。
-    """
-    src = _read(WATCHER)
-    m = re.search(r"ActionTools\s*=\s*new\s+HashSet<string>\([^)]*\)\s*\{(.*?)\}", src, re.S)
-    assert m, "找不到 ActionWatcher.ActionTools 定义"
-    assert '"team"' in m.group(1), \
-        "ActionWatcher.ActionTools 没登记 team —— 组队后不会自动打开对话 UI"
+    """team 必须是动作类（注册表 Kind=Action）= 组队成功后自动开对话窗。
+    接口层二期：ActionWatcher 读注册表，手抄清单已删。"""
+    core = _read(ROOT / "csharp" / "tools" / "ToolRegistryCore.cs")
+    assert re.search(r'Add\("team",\s*ToolKind\.Action', core), \
+        "注册表没把 team 标为动作类 —— 组队后不会自动打开对话 UI"
+    watcher = _read(WATCHER)
+    assert "ToolRegistry.Core.IsAction(name)" in watcher, \
+        "ActionWatcher 没有读注册表（仍留手抄清单？）"
 
 
 def test_schema_registered():

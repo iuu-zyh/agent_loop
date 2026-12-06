@@ -570,13 +570,13 @@ class DialogueAgent:
     def _inject_person_ids(self, tool: str, args: Dict[str, Any]) -> None:
         """★ **唯一的身份注入点**：工具出站前把模型写的名字换成精确 unitID，挂到 `<键>_id`。
 
-        工具与键的对应表在 `tools/unit_refs.PERSON_ARGS`（**只有会指人的工具才在表里**）。
-        群聊与单聊走的是同一条路 —— 群聊以前靠 `RoomFlow` 闸门里的 `translate_member_ids`，
-        现在收编到这里（那张表本来也只有 `target/seller/buyer`，且单聊根本不挂闸门 ⇒
-        单聊压根没有 `target_id`，这正是本次要补的）。
+        工具与键的对应表经注册表派生（内置来自 `tools/unit_refs.PERSON_ARGS`，扩展工具
+        由各自 spec 声明）——**只有会指人的工具才在表里**。群聊与单聊走的是同一条路。
         """
         try:
-            hits = unit_refs.inject_ids(tool, args, self._lookup_unit_id)
+            from ..tools.registry import REGISTRY
+            hits = unit_refs.inject_ids(tool, args, self._lookup_unit_id,
+                                        person_args=REGISTRY.person_args())
         except Exception:
             log.warning("工具 %s 的身份注入失败（回落按名）", tool, exc_info=True)
             return
@@ -1656,7 +1656,8 @@ class DialogueAgent:
             #   名字，而失败形态是"落到另一个人身上、success 仍为真"（静默错人）。
             #   这些键不在任何 schema 里，正常模型不会写；清掉是纯收紧。
             try:
-                _stripped = unit_refs.strip_reserved_args(args)
+                from ..tools.registry import REGISTRY
+                _stripped = unit_refs.strip_reserved_args(args, reserved=REGISTRY.reserved_arg_keys())
                 if _stripped:
                     log.warning("工具 %s：模型自带了 harness 专用参数 %s，已抹掉重建",
                                 name, "、".join(_stripped))
@@ -1713,9 +1714,10 @@ class DialogueAgent:
             # 否则 derive_messages 不会产生 tool 结果消息，模型看不到拒绝会反复重试。
             if self.speech_only_turn or self.no_tools_turn:
                 try:
-                    from ..tools.schemas import ACTION_TOOLS as _ACTION_TOOLS
-                    # no_tools_turn拦全部；speech_only_turn（忙碌）只拦动作
-                    _blocked = self.no_tools_turn or name in _ACTION_TOOLS
+                    from ..tools.registry import REGISTRY
+                    # no_tools_turn拦全部；speech_only_turn（忙碌）只拦动作（按注册表 kind，
+                    # 扩展动作工具注册即自动纳入忙碌闸，不必手改清单）
+                    _blocked = self.no_tools_turn or name in REGISTRY.action_tools()
                 except Exception:
                     _blocked = self.no_tools_turn
                 if _blocked:
@@ -1835,7 +1837,15 @@ class DialogueAgent:
             #   只看 `success`（`text_render.render` 对 success:false 一律返回 None →
             #   模型读到 error 原话）。**绝不静默**：说"已捎到"而其实没投，模型下一句
             #   就会编出"他答应了"，而对方账本里一个字都没有。
-            self._settle_mail(name, args, res)
+            # 落定钩子（settle，harvest 之前）：由工具 spec 声明（内置 social_relation 的捎话
+            # 投递在此；扩展工具可声明自己的 settle）。投递失败改判失败帧的语义在钩子内。
+            try:
+                from ..tools.registry import REGISTRY
+                _settle = REGISTRY.settle(name)
+                if _settle is not None:
+                    _settle(self, args, res)
+            except Exception:
+                log.warning("工具 %s 的 settle 钩子异常（结果不改判）", name, exc_info=True)
             # ★ 收人名引用（渲染**之前**）：查询结果里带的 `(名字, unitID)` 进临时映射表，
             #   需要区分同名者时同时把**唯一化显示名**写进载荷供渲染。见 `_harvest_ids`。
             self._harvest_ids(name, res)
@@ -1849,10 +1859,15 @@ class DialogueAgent:
                 log.warning("工具 %s 执行失败（%.0fms）：%s", name, _tool_ms, res.get("error"))
             else:
                 log.info("工具 %s 完成（%.0fms）", name, _tool_ms)
-            # movement 真实生效（summon 召回/传送）会翻转 same_grid：置脏让下一步 L1 强制刷新，
-            # 否则本轮余下 step 仍按轮首快照写"异地神识传音"（错位措辞要到下轮才纠正）
-            if name == "movement" and isinstance(res, dict) and res.get("success"):
-                self._turn_ctx_dirty = True
+            # 落定后钩子（post_execute，日志之后）：由工具 spec 声明（内置 movement 置脏 L1
+            # 在此；扩展工具可声明自己的 post_execute）。异常不改判结果，如实记日志。
+            try:
+                from ..tools.registry import REGISTRY
+                _post = REGISTRY.post_execute(name)
+                if _post is not None:
+                    _post(self, args, res)
+            except Exception:
+                log.warning("工具 %s 的 post_execute 钩子异常（结果不改判）", name, exc_info=True)
             # 润色层（唯一叙述来源）：C# 只传原始数据，这里按工具名把 data
             # 润色成自然语言喂给 LLM 与 UI；渲染缺失/异常回退全量 JSON（错误帧/新工具兜底）。
             text = text_render.render(name, args, res) or json.dumps(res, ensure_ascii=False)

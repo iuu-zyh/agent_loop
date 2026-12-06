@@ -33,6 +33,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\state\BattleFlowCore.cs" />
+    <Compile Include="..\..\tools\ToolRegistryCore.cs" />
     <Compile Include="..\..\state\WorldStateCore.cs" />
     <Compile Include="..\..\drama\DeferredActionCore.cs" />
   </ItemGroup>

@@ -1,5 +1,39 @@
 # 开发日志
 
+## 2026-12-06 · 打包部署 + 打包形态插件加载实证
+
+- PyInstaller 快速打包开发档（15.8 MB，泄漏扫描通过）+ Nuitka 发行档（4.6 分钟）；部署 exe（md5=d21e6508…）+ DLL（md5=e8b0b6a9…）进游戏目录，编辑器两处补齐三处 md5 一致；staleness 检查转绿。
+- **Phase 3 核心风险实证**：临时启用 x_dice 起打包 exe 服务，日志出现「插件已加载：x_dice v1.0.0（entry sha256=231d47c7…）」——证明 PyInstaller frozen 形态下 importlib 加载外部 entry.py 正常，即插即用成立。验完恢复用户 config、停服务。
+- 没验证的：游戏内 UI/确认窗反馈链/内置工具实机回归需用户启动游戏验；通用确认段 +220 的 ModExcel 条目需编辑器导出。
+
+## 2026-12-06 · 接口层三期：插件发现/加载（feat/tool-registry）
+
+- 为什么：一/二期让新增工具只改一处，但仍要改仓库代码。本期让扩展工具**放个插件目录就启用**：用户数据根 plugins/<id>/（plugin.json + entry.py），config.plugins.enabled 显式启用，注册表装配期自动加载，插件工具自动接好全部接线点。
+- config/plugin_loader.py：校验 manifest（id/版本/api_version/entry）→ 动态 import → register(host)。四条安全边界：显式启用（默认空=零回归）/失败隔离（内外两层 try-except）/留痕（LOADED 记 sha256）/版本闸。PluginHost 最小权限。示例 examples/plugins/x_dice/。
+- 验证：test_plugin_loader.py 14 项；变异 5/5 捕获（含穿透纵深防御的双层变异）；端到端插件自动加载→进模型工具表→真实回合执行+渲染。Python 全量 2458 通过/36 跳过/1 失败（exe staleness，与代码无关）。详见 [features/tool-registry.md](features/tool-registry.md) §7。
+- 没验证的：打包形态（Nuitka/PyInstaller）外部 .py 动态 import 待打包后实测（开发机已验证）；C# 插件 DLL 加载是后续期；未真机；exe 未重新打包。
+
+## 2026-12-06 · 接口层二期：C# 工具注册表（feat/tool-registry）
+
+- 为什么：一期收编了 Python 侧，但碰游戏世界的新工具仍要在 C# 改 switch/IsActionTool/BattleFlowCore.Grade/ActionWatcher 多处硬编码清单。本期把 C# 侧也收编进注册表：一个扩展游戏工具 = 实现 IToolExecutor + 注册一份 ToolMeta，分发/忙碌闸/战斗闸/完成开窗全部自动接线。
+- 纯核 ToolRegistryCore（零 Unity/Newtonsoft，可独立单测）+ 接线层 ToolRegistry；ToolVerdict 枚举移进纯核共享。内置零行为变化（保留 team 两处既存差异）；扩展动作工具战斗处置默认 Queue（保守）。通用确认段 ModIds +220，反馈链（DramaGate/WsClient 挂起补发）与工具名无关零改动复用。
+- 验证：ToolRegistryCoreTests 45 + BattleFlowCoreTests 126 + 全量 C# 36 工程全绿；8 条接线契约；变异 9/9 捕获；端到端模拟扩展游戏工具穿越 Python 闸门+身份注入+路由 C# 桥+结果回传。Python 全量 2444 通过/36 跳过/1 失败（exe staleness，与代码无关）。详见 [features/tool-registry.md](features/tool-registry.md) §6。
+- 没验证的：未真机（C# 执行/确认窗/回传需打包 DLL 部署后实机）；exe 未重新打包；通用确认段 ModExcel 条目需编辑器导出。
+
+## 2026-12-06 · 接口层一期：Python 工具注册表（feat/tool-registry）
+
+- 为什么：新增一个工具过去要手改十几处（schemas 四份清单 / unit_refs 指人表 / catalog 目录 / text_render 渲染器 / room_flow 群聊特判 / dialogue_agent 忙碌闸与落定特判 / bridge 桩 / system_prompt 装配），漏一处就静默出错。本期把全部接线点收敛成一份 ToolSpec，注册进注册表，各消费方改读注册表——**新增扩展工具只需注册一份 spec，按 kind 自动接好忙碌/群聊/结构/身份/渲染/目录/执行各闸门**。
+- 内置零行为变化：注册表是聚合视图（schema/渲染器同一对象，非复制），内置 10 工具派生视图与既有单一来源逐字一致。扩展动作工具群聊默认 block（绝不绕过同意）。
+- 验证：定向 414 通过；全量 2436 通过/36 跳过/1 失败（唯一失败是 exe 未重新打包的 staleness 检查，与代码无关）；变异验证 12/12 捕获。详见 [features/tool-registry.md](features/tool-registry.md) 与 [journal](journal/2026-12-06-接口层架构调研/第一期实现-Python工具注册表.md)。
+- 没验证的：未重新打包 Nuitka exe、未真机（本期纯 Python 逻辑，单测+变异已覆盖）；C# 执行注册表与扩展游戏工具的战斗闸处置是 Phase 2/4，本期未做。
+
+## 2026-12-06 · 接口层架构调研与改造方案（feat/interface-layer）
+
+- 为什么：现有双端架构分层已到位，但"加一个工具要动 16 处、换 UI 要改硬编码指向"，第三方无法即插即用。本轮调研全部耦合点并产出接口层方案：三类注册表（Python 工具契约 / C# 工具执行 / C# 面板与事件路由）+ 两个插件加载入口 + 皮肤 AB 覆盖目录，六期分期落地。
+- 产出：[调研与方案](plan-interface-layer.md)（已登记文档索引计划区）+ [journal 证据基线](journal/2026-12-06-接口层架构调研/README.md)（逐条带代码位置）。
+- 验证到哪：本轮只新增/修改文档，无代码改动；5 个文档 58 条相对链接校验 0 断链。未跑测试、未编译、未部署、未真机（无代码可验）。
+- 没验证的：方案中 Nuitka/PyInstaller 两档外部 .py 动态 import、C# Assembly.LoadFrom 插件可行性均为**待实测**项（Phase 3/4 硬验证），未写成护栏。
+
 ## 2026-12-05 · 好感负值写入 / 书籍秘籍可见 / 索要灵石上限
 
 - 好感未知哨兵由 `-1` 改为 `int.MinValue`：负好感是 `-300..-1` 的合法值域，旧写法把"已结怨"误判成"读不到"，`add_intim` 在负好感下整笔不落刀，结果恒显示"实得 0、档位系数吃光"。

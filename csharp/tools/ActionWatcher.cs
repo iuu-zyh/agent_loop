@@ -55,25 +55,10 @@ namespace AgentLoopBridge
 {
     internal static class ActionWatcher
     {
-        /// <summary>
-        /// **动作类工具**（会改变世界/关系/物品/位置的那 6 个）——必须与 Python 侧
-        /// `tools/schemas.py` 的 `ACTION_TOOLS` **集合相等**：只读三件套
-        /// （inspect_unit / search_units / query_world）**不算动作**，它们不改变任何东西，
-        /// 不值得打断玩家。
-        ///
-        /// ★ 唯一事实来源 = Python `tools/schemas.py` 的 `ACTION_TOOLS`
-        ///   （= `TOOL_ORDER` − `READONLY_TOOLS`）。这里**手抄一份**是因为本类被链进
-        ///   不引用 Python 的单测工程；抄漏的后果是**静默**的：
-        ///   `trade` 曾漏在这里 —— 异地主动开口回合里模型成交了一笔买卖，
-        ///   `OnActionDone` 因 `IsActionTool("trade")==false` 直接 return ⇒ **不自动开窗**，
-        ///   玩家屏幕上什么都没发生（正是本类当初要修的那个病的同类）。
-        ///   现由 `tests/test_tool_group_consistency.py` 逐名对账，加/删工具时它会红。
-        /// </summary>
-        private static readonly HashSet<string> ActionTools = new HashSet<string>(StringComparer.Ordinal)
-        {
-            "world_ai_action", "social_relation", "economy_item", "movement",
-            "trade", "item_acquire", "team",
-        };
+        // 动作工具清单已收编进注册表（接口层二期）：IsActionTool 读 ToolRegistry.Core.IsAction。
+        // 内置 7 个动作工具与 Python ACTION_TOOLS 同集合（跨语言契约仍由
+        // tests/test_tool_group_consistency.py 逐名对账）；扩展动作工具注册即自动纳入。
+        // 历史教训保留：trade 曾漏在手抄清单里 → 异地成交后不自动开窗（静默）。
 
         /// <summary>自主开口回合标记的有效期（s）。动作本身可能跑 20~60s，再叠加工具往返与排队。</summary>
         private const float InitiativeTtl = 900f;
@@ -85,10 +70,12 @@ namespace AgentLoopBridge
         /// true = 同格当面路径：窗口在玩家点同意那一刻就开了，动作完成不再补开。</summary>
         private static readonly Dictionary<string, bool> _openedByConsent = new Dictionary<string, bool>();
 
-        /// <summary>该工具是否属于"动作类"（只读工具返回 false）。</summary>
+        /// <summary>该工具是否属于"动作类"（只读工具返回 false）。
+        /// 经注册表元数据判（接口层二期）：内置 7 个动作工具与改造前手抄清单同集合，
+        /// 扩展动作工具注册即自动纳入（完成即开窗）。唯一事实来源 = 注册表 Kind。</summary>
         internal static bool IsActionTool(string name)
         {
-            return !string.IsNullOrEmpty(name) && ActionTools.Contains(name);
+            return !string.IsNullOrEmpty(name) && ToolRegistry.Core.IsAction(name);
         }
 
         /// <summary>自主开口触发时登记（`NpcInitiativeMonitor.FireOne` 调）。

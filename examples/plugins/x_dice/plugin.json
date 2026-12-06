@@ -1,0 +1,8 @@
+{
+  "id": "x_dice",
+  "version": "1.0.0",
+  "api_version": 1,
+  "entry": "entry.py",
+  "name": "掷骰子",
+  "description": "示例插件：一个只读扩展工具，演示如何不改仓库代码、放个目录就启用。"
+}

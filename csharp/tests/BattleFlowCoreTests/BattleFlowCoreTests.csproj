@@ -30,6 +30,8 @@
   <ItemGroup>
     <!-- 被测源码：与模组编译的是**同一个文件**，不是副本 -->
     <Compile Include="..\..\state\BattleFlowCore.cs" />
+    <!-- ToolVerdict 枚举与工具注册表纯核（接口层二期）：BattleFlowCore.Grade 的表外工具查它 -->
+    <Compile Include="..\..\tools\ToolRegistryCore.cs" />
   </ItemGroup>
 
 </Project>

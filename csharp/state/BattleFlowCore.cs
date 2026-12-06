@@ -59,17 +59,6 @@ namespace AgentLoopBridge
         InBattle = 2,
     }
 
-    /// <summary>一个动作工具此刻该怎么处置。</summary>
-    internal enum ToolVerdict
-    {
-        /// <summary>照常执行（只读，或不在战前/战中）。</summary>
-        Pass = 0,
-        /// <summary>排队等此间事了（本身与战斗不冲突，只是此刻弹窗会沉底）。</summary>
-        Queue = 1,
-        /// <summary>**当场拒绝**：会再开一场仗 / 会把玩家挪走，等会儿补做等于"把已发生的事再办一遍"。</summary>
-        Reject = 2,
-    }
-
     /// <summary>
     /// 「正在处理这次点击」的**作用域**（`ClickOption` prefix 开、postfix 关）—— 10-25 复核新增，
     /// 从接线层搬进核（原来那 6 行在 `BattleFlowGate` 里，只能真机验证）。
@@ -392,7 +381,10 @@ namespace AgentLoopBridge
             if (toolName == "economy_item" || toolName == "trade"
                 || toolName == "item_acquire" || toolName == "social_relation")
                 return ToolVerdict.Queue;
-            return ToolVerdict.Pass;
+            // 表外工具（扩展工具）查注册表元数据（接口层二期）。内置 10 已在上面各自返回，
+            // 走到这里的是扩展工具或未知工具。注册表纯核与本核同被测试工程链接，零依赖。
+            // 未知工具仍 Pass（与改造前 fall-through 一致；其执行另由分发层拒）。
+            return ToolRegistryCore.Default.Grade(toolName, op);
         }
 
         /// <summary>
