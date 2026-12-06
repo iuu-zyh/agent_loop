@@ -10,8 +10,11 @@
 - [调研结论.md](调研结论.md) —— 概要：关键发现、分期、本轮验证
 - [现状调研-双端耦合点.md](现状调研-双端耦合点.md) —— 证据基线：双端装配/工具链/UI 链
   全部耦合点（逐条带代码位置）、已有接口雏形盘点、五堵硬墙
+- [第一期实现-Python工具注册表.md](第一期实现-Python工具注册表.md) —— Phase 1 落地：
+  注册表收编、消费方接线、验证与变异、两个真实缺陷
 - 方案正文：[docs/plan-interface-layer.md](../../plan-interface-layer.md)
   （已登记进 docs/README.md §五 计划区）
+- 现状文档：[docs/features/tool-registry.md](../../features/tool-registry.md)
 
 ## 结论一句话
 

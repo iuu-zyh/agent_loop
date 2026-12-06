@@ -56,6 +56,13 @@ def render(name: str, args: Dict[str, Any], res: Any) -> Optional[str]:
             return f"（系统：{body or '这个动作此刻发不出去，已受理，稍后自动办理。'}）"
         fn = _RENDERERS.get(name)
         if fn is None:
+            # 扩展工具的渲染器经注册表取（内置仍在 _RENDERERS，零行为变化）。
+            try:
+                from .registry import REGISTRY
+                fn = REGISTRY.renderer(name)
+            except Exception:
+                fn = None
+        if fn is None:
             return None
         text = fn(args or {}, data)
         if not isinstance(text, str):

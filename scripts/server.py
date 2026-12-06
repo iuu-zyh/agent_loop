@@ -68,7 +68,7 @@ from agent_loop import log_setup
 from agent_loop.prompts import prompt_files  # noqa: E402
 from agent_loop.storage.contacts_store import ContactsService  # noqa: E402
 from agent_loop.agent_loop import AgentLoop  # noqa: E402
-from agent_loop.transport.bridge import WsGameBridge  # noqa: E402
+from agent_loop.transport.bridge import WsGameBridge, RoutingGameBridge  # noqa: E402
 from agent_loop.transport.ws_channel import WsServer, ChatHub  # noqa: E402
 from agent_loop.llm.factory import create_llm_client  # noqa: E402  （ConfigService 热换内芯也用）
 from agent_loop.agent.system_prompt import SystemPrompt  # noqa: E402  （自我人设段：装配期 + 保存热注入）
@@ -161,7 +161,7 @@ def get_loop() -> AgentLoop:
         cc = CFG.get("compaction", {})
 
         _loop = AgentLoop(
-            bridge=WsGameBridge(_ws),
+            bridge=RoutingGameBridge(WsGameBridge(_ws)),
             llm=router,
             compactor=compactor,
             storage_root=storage.get("storage_root", "~/.sessions"),

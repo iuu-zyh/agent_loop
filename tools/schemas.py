@@ -425,7 +425,20 @@ ACTION_TOOLS: List[str] = [n for n in TOOL_ORDER if n not in READONLY_TOOLS]
 
 
 def get_tool_by_name(name: str) -> Dict[str, Any] | None:
-    return _ALL_MAP.get(name)
+    # 注册表感知：内置 + 扩展工具都能查到（扩展工具注册后即自动进模型工具表与结构校验）。
+    from .registry import REGISTRY
+    spec = REGISTRY.get(name)
+    return spec.schema if spec is not None else _ALL_MAP.get(name)
+
+
+def register_extension(spec) -> None:
+    """注册一个**扩展**工具（插件/新能力）：一份 spec 自动接好全部接线点。
+
+    内置 10 工具仍由 schemas/_ALL_MAP 定义并经 builtin_tools 聚合；扩展工具走这里，
+    不必改 schemas/unit_refs/catalog/room_flow/dialogue_agent 任何一处。
+    """
+    from .registry import REGISTRY
+    REGISTRY.register(spec)
 
 
 # ---------- 出站前参数**结构**自检（09-27 真机事故后新增） ----------

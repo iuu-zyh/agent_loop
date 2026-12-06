@@ -468,6 +468,12 @@ def judge_proposal(name: str, args: Dict[str, Any], *, caller: str, members: Seq
                     f"你已向{other}提过这一条款，等对方回应即可（改条款 = 还价，可以再提）。")
         return ("propose", key, None)
 
+    # 内置四类（rel/ask/give/trade）已在上面各自返回；走到这里的是其它工具。
+    # 经注册表按 room_policy 处置：direct=照常走（内置 movement/world_ai_action/只读等），
+    # block=群里拦下（扩展动作工具未声明放开时的保守默认，绝不绕过同意直接改世界）。
+    from ..tools.registry import REGISTRY, ROOM_BLOCK
+    if REGISTRY.room_policy(name) == ROOM_BLOCK:
+        return ("block", None, "这个动作在群聊里暂不支持（涉及他方同意，请单独与对方相处时再提）。")
     return ("pass", None, None)
 
 

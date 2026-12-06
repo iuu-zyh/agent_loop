@@ -324,19 +324,25 @@ RESERVED_ARG_KEYS: Tuple[str, ...] = tuple(
 )
 
 
-def strip_reserved_args(args: Dict[str, Any]) -> List[str]:
-    """抹掉模型自带的 harness 专用键（就地）。返回被抹掉的键名（调用方打日志用）。"""
+def strip_reserved_args(args: Dict[str, Any], reserved: Optional[Iterable[str]] = None) -> List[str]:
+    """抹掉模型自带的 harness 专用键（就地）。返回被抹掉的键名（调用方打日志用）。
+
+    `reserved` 缺省用内置 RESERVED_ARG_KEYS；调用方（dialogue_agent）传注册表派生的
+    保留键集，于是**扩展工具**声明的注入键也一并被保护（模型不许自带）。
+    """
     out: List[str] = []
     if not isinstance(args, dict):
         return out
-    for k in RESERVED_ARG_KEYS:
+    keys = tuple(reserved) if reserved is not None else RESERVED_ARG_KEYS
+    for k in keys:
         if k in args:
             args.pop(k, None)
             out.append(k)
     return out
 
 
-def inject_ids(tool: str, args: Dict[str, Any], lookup) -> List[str]:
+def inject_ids(tool: str, args: Dict[str, Any], lookup,
+               person_args: Optional[Dict[str, Tuple[Tuple[str, str], ...]]] = None) -> List[str]:
     """就地注入精确身份：`target` → `target_id`、`seller` → `seller_id`…（模型看不到这些键）。
 
     `lookup(原始串) -> unitID`（空串 = 不知道）。两条纪律：
@@ -350,7 +356,8 @@ def inject_ids(tool: str, args: Dict[str, Any], lookup) -> List[str]:
     out: List[str] = []
     if not isinstance(args, dict):
         return out
-    for key, idkey in PERSON_ARGS.get(tool, ()):
+    table = person_args if person_args is not None else PERSON_ARGS
+    for key, idkey in table.get(tool, ()):
         raw = _s(args.get(key))
         if not raw:
             continue

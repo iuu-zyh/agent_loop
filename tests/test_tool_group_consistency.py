@@ -147,18 +147,16 @@ def test_busy_does_not_filter_the_tool_table():
 def test_busy_is_enforced_at_execution_layer_not_assembly():
     """忙碌约束的两层：软（`BUSY_NOTE` 尾部消息）+ 硬（`speech_only_turn` 执行层拦截）。
 
-    钉住"硬那一层拦的就是 ACTION_TOOLS"，而不是某个手抄子集 —— 否则新增动作工具时
-    忙碌闸会**静默放行**它（模型在玩家战斗时弹出一个原生窗）。
+    钉住"硬那一层按注册表的动作集合拦"——否则新增动作工具时忙碌闸会**静默放行**它
+    （模型在玩家战斗时弹出一个原生窗）。判据经注册表 `action_tools()`（按 kind 派生），
+    扩展动作工具注册即自动纳入，不必手改清单。
     """
     da = _read(DIALOGUE_AGENT)
     assert "self.speech_only_turn or self.no_tools_turn" in da, (
         "执行层的忙碌闸判据不见了"
     )
-    assert "_blocked = self.no_tools_turn or name in _ACTION_TOOLS" in da, (
-        "忙碌闸不再用 ACTION_TOOLS 判据 —— 新增动作工具会被静默放行"
-    )
-    assert "from ..tools.schemas import ACTION_TOOLS as _ACTION_TOOLS" in da, (
-        "ACTION_TOOLS 的来源被改了（应来自 schemas，唯一事实来源）"
+    assert "name in REGISTRY.action_tools()" in da, (
+        "忙碌闸不再按注册表动作集合判据 —— 新增动作工具会被静默放行"
     )
 
     ws = _read(WS_CHANNEL)

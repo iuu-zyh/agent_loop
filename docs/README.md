@@ -22,6 +22,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [`tool-registry.md`](./features/tool-registry.md) | **工具注册表**（接口层一期）：一份 ToolSpec 自动接好全部接线点；新增扩展工具只改一处 |
 | [`team.md`](./features/team.md) | **组队**：气运→条件组→容器直塞；号位 vs 槽位；六条引擎坑 |
 | [`group-chat.md`](./features/group-chat.md) | **群聊**：Room 是什么/不是什么；路线 C；增量投递；四条不变量 |
 | [`npc-duel.md`](./features/npc-duel.md) | **决斗**：三种形态（打玩家 / solo / together）；处置页；收口判据 |

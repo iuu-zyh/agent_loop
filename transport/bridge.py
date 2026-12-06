@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List, Optional, Protocol
 
 from .. import log_setup
@@ -723,3 +724,40 @@ class WsGameBridge:
     async def call_tool(self, name: str, arguments: Dict[str, Any], npc_id: Optional[str] = None) -> Dict[str, Any]:
         """`npc_id` 随帧带上（09-13）：C# 用它判"这次动作属于哪个 NPC"——同格动作完成时自动开窗。"""
         return await self.ws.request("call_tool", {"name": name, "arguments": arguments, "npc_id": npc_id})
+
+
+# ---------- 路由桥：本地执行器优先，其余透传内层桥 ----------
+class RoutingGameBridge:
+    """实现 GameBridge 协议：工具 spec 声明了本地 executor 就直接执行（纯 Python/组合工具，
+    无需 C#）；否则透传内层桥（真机 WsGameBridge / 脱机 StubGameBridge）。
+
+    分层分权不变：DialogueAgent 只认 GameBridge 接口，不知道路由的存在。
+    内置 10 工具都没有 executor ⇒ 一律透传，行为与改造前逐字一致。
+    """
+
+    def __init__(self, inner: Any):
+        self.inner = inner
+
+    def get_context(self, npc_id: str, roster: Optional[List[str]] = None,
+                    roster_ids: Optional[Dict[str, str]] = None,
+                    npc_unit_id: str = "") -> Any:
+        return self.inner.get_context(npc_id, roster=roster, roster_ids=roster_ids,
+                                      npc_unit_id=npc_unit_id)
+
+    async def call_tool(self, name: str, arguments: Dict[str, Any], npc_id: Optional[str] = None) -> Dict[str, Any]:
+        from ..tools.registry import REGISTRY
+        executor = REGISTRY.executor(name)
+        if executor is not None:
+            ctx = {"npc_id": npc_id, "bridge": self.inner}
+            try:
+                res = executor(ctx, arguments)
+                if asyncio.iscoroutine(res):
+                    res = await res
+                return res if isinstance(res, dict) else {"success": True, "data": res}
+            except Exception as e:
+                log.warning("工具 %s 本地执行异常：%s", name, e, exc_info=True)
+                return {"success": False, "error": str(e)}
+        res = self.inner.call_tool(name, arguments, npc_id=npc_id)
+        if asyncio.iscoroutine(res):
+            res = await res
+        return res
