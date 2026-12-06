@@ -78,6 +78,7 @@
 
 | 文件 | 内容 |
 |---|---|
+| [`plan-interface-layer.md`](plan-interface-layer.md) | 接口层改造：UI 可替换 / 工具即插即用（调研 + 分期方案） |
 | [`plan-sect.md`](plan-sect.md) | 宗门功能计划（752 行） |
 | [`plan-compaction-view.md`](plan-compaction-view.md) | 压缩纪要的展示与修改 |
 | [`plan-team-rescue-dialogue.md`](plan-team-rescue-dialogue.md) | 队友倒下救援窗 |
