@@ -140,10 +140,40 @@ Python 侧再注册同名 spec（无 executor → 路由到 C# 桥），双端�
 端到端模拟：扩展游戏工具穿过 Python 闸门 + 身份注入 + 路由到 C# 桥 + 结果回传渲染；
 忙碌时被 Python 闸拦下（不到 C#）。
 
-## 7. 未做（后续期）
+## 7. 插件发现/加载（接口层三期，feat/tool-registry）
 
-- 插件发现/加载（用户目录 entry.py / plugin.dll）—— Phase 3/4。
-- 通用确认段 +220 的 **ModExcel 条目需编辑器导出**（缺条目会静默不开窗 → 超时）；
-  不弹确认窗的扩展工具不需要。
-- **未真机**：C# 执行/确认窗/结果回传需打包 DLL 部署后实机跑一次（单测+变异已覆盖纯逻辑）。
+扩展工具**不必改仓库代码**：放一个插件目录到用户数据根，显式启用即自动加载。
+
+```
+<用户数据根>/plugins/<id>/
+    plugin.json   # {"id","version","api_version":1,"entry":"entry.py","name"?,"description"?}
+    entry.py      # def register(host): host.register_tool(ToolSpec(...))
+```
+
+- **加载器** `config/plugin_loader.py`：扫描 `config.plugins.enabled` 显式列出的 id →
+  校验 manifest（id==目录名 / version / api_version==1 / entry 存在）→ 动态 import entry.py
+  → 调 `register(host)`。`PluginHost` 只暴露 `register_tool` 一个口（最小权限）。
+- **时序**：注册表 `ensure_loaded` 内置注册后自动加载插件（先于 SystemPrompt 读工具表）。
+  装配期一次性 —— 工具表进前缀缓存 hash，**会话中途不增删**，启停插件需重启 Python。
+- **四条安全边界**：① 显式启用（enabled 之外不碰，默认空=零回归）；② 失败隔离（单插件
+  异常→日志+跳过，内外两层 try-except，绝不拖垮内置）；③ 留痕（LOADED 记 id/version/path/sha256）；
+  ④ 版本闸（api_version 不符拒载）。
+- **配置**：`config.plugins.enabled`（config_loader 默认 `[]`）。手编 config.json 启用。
+
+示例见 `examples/plugins/x_dice/`（只读掷骰子工具，含启用步骤）。
+
+**验证**：`tests/test_plugin_loader.py` 14 项（显式启用/失败隔离/版本闸/id校验/entry校验/
+留痕/幂等/自动加载进工具表/真实回合执行/零回归）；
+`scripts/dev/mutate_check_plugin_loader.py` 5/5 变异捕获（含穿透纵深防御的双层变异）。
+端到端：插件自动加载→进模型工具表→真实回合执行+渲染。Python 全量 2458 通过。
+
+**边界**：插件只能 import 标准库 + exe 已 bundled 模块 + 自带 vendored 纯 Python 依赖（无 pip）。
+Nuitka/PyInstaller 两档外部 .py 动态 import 已用 importlib.util.spec_from_file_location 实现，
+**打包形态下的实测留待打包后**（开发机已验证）。C# 插件 DLL 加载是后续期。
+
+## 8. 未做（后续期）
+
+- C# 插件 DLL 加载（Assembly.LoadFrom + IAgentLoopPlugin）—— 后续期。
+- 通用确认段 +220 的 **ModExcel 条目需编辑器导出**；不弹确认窗的扩展工具不需要。
+- **未真机**：C# 执行/确认窗/结果回传需打包 DLL 部署后实机；插件打包形态 import 待实测。
 - UI 开放 / 配置扩展 —— Phase 5/6。

@@ -95,11 +95,21 @@ class ToolRegistry:
         self._specs[spec.name] = spec
 
     def ensure_loaded(self) -> "ToolRegistry":
-        """懒加载内置 spec（幂等）。消费方取视图前调一次，避免 import 期循环。"""
+        """懒加载内置 spec（幂等）。消费方取视图前调一次，避免 import 期循环。
+
+        内置注册完成后加载用户插件（接口层三期）—— 必须先于 SystemPrompt 读工具表，
+        插件工具才能进模型工具表。插件加载失败隔离，绝不影响内置（见 plugin_loader）。
+        """
         if not self._loaded:
             self._loaded = True   # 先置位：builtin_tools 内部若再触发 ensure_loaded 不会递归
             from . import builtin_tools
             builtin_tools.register_builtin(self)
+            try:
+                from ..config import plugin_loader
+                plugin_loader.load_enabled(self)
+            except Exception:
+                # 插件加载整体异常也不拖垮内置工具表（失败隔离的最后一道）
+                pass
         return self
 
     def reset_for_test(self) -> None:

@@ -1,5 +1,12 @@
 # 开发日志
 
+## 2026-12-06 · 接口层三期：插件发现/加载（feat/tool-registry）
+
+- 为什么：一/二期让新增工具只改一处，但仍要改仓库代码。本期让扩展工具**放个插件目录就启用**：用户数据根 plugins/<id>/（plugin.json + entry.py），config.plugins.enabled 显式启用，注册表装配期自动加载，插件工具自动接好全部接线点。
+- config/plugin_loader.py：校验 manifest（id/版本/api_version/entry）→ 动态 import → register(host)。四条安全边界：显式启用（默认空=零回归）/失败隔离（内外两层 try-except）/留痕（LOADED 记 sha256）/版本闸。PluginHost 最小权限。示例 examples/plugins/x_dice/。
+- 验证：test_plugin_loader.py 14 项；变异 5/5 捕获（含穿透纵深防御的双层变异）；端到端插件自动加载→进模型工具表→真实回合执行+渲染。Python 全量 2458 通过/36 跳过/1 失败（exe staleness，与代码无关）。详见 [features/tool-registry.md](features/tool-registry.md) §7。
+- 没验证的：打包形态（Nuitka/PyInstaller）外部 .py 动态 import 待打包后实测（开发机已验证）；C# 插件 DLL 加载是后续期；未真机；exe 未重新打包。
+
 ## 2026-12-06 · 接口层二期：C# 工具注册表（feat/tool-registry）
 
 - 为什么：一期收编了 Python 侧，但碰游戏世界的新工具仍要在 C# 改 switch/IsActionTool/BattleFlowCore.Grade/ActionWatcher 多处硬编码清单。本期把 C# 侧也收编进注册表：一个扩展游戏工具 = 实现 IToolExecutor + 注册一份 ToolMeta，分发/忙碌闸/战斗闸/完成开窗全部自动接线。

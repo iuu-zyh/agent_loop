@@ -69,3 +69,22 @@ Python 全量 2444 通过 / 36 跳过 / 1 失败（exe staleness，与代码无�
 
 未验证：未真机（C# 执行/确认窗/回传需打包 DLL 部署后实机）；exe 未重新打包；
 通用确认段 ModExcel 条目需编辑器导出。
+
+## 三期：插件发现/加载（同分支续做）
+
+详见 [features/tool-registry.md](../../features/tool-registry.md) §7。要点：
+- `config/plugin_loader.py`：用户数据根 plugins/<id>/（plugin.json + entry.py），
+  config.plugins.enabled 显式启用；注册表 ensure_loaded 内置后自动加载（先于工具表）。
+- 四条安全边界：显式启用 / 失败隔离（内外两层 try-except）/ 留痕（LOADED）/ 版本闸（api_version=1）。
+- PluginHost 只暴露 register_tool（最小权限）；装配期一次性加载（前缀缓存铁律）。
+- 示例 examples/plugins/x_dice/（只读掷骰子，含启用步骤）。
+
+验证：test_plugin_loader.py 14 项；mutate_check_plugin_loader.py 5/5 捕获。
+端到端：插件自动加载→进模型工具表→真实回合执行+渲染。Python 全量 2458 通过/36 跳过/1 失败（exe staleness）。
+
+过程发现：插件安全边界是**纵深防御**（显式启用由 enabled 迭代+早退两层、失败隔离由内外两层
+try-except）。单拆一层变异不变红（另一层兜底）——变异脚本改为同时拆两层才触及真正保障点，
+这正说明边界稳健。entry 存在性/register 可调用性两处外层检查是冗余防御（由 try-except 兜底）。
+
+未验证：打包形态（Nuitka/PyInstaller）下外部 .py 动态 import 待打包后实测（开发机已验证）；
+C# 插件 DLL 加载是后续期；未真机。

@@ -75,6 +75,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "storage": {
         "storage_root": "~/.sessions",  # 会话 jsonl 落盘目录（~ 由 AgentLoop 展开）
     },
+    # 插件（接口层三期）：用户数据根 plugins/<id>/ 下的扩展工具包。
+    # **显式启用**：只有 enabled 列出的 id 才加载（知情同意；插件 = 任意代码，信任级别同 mod 本体）。
+    # 装配期一次性加载（工具表进前缀缓存 hash，会话中途不增删 —— 启停插件需重启 Python）。
+    # 默认空 = 不加载任何插件 ⇒ 不启用时行为与今天逐字节相同（零回归）。
+    "plugins": {
+        "enabled": [],              # 启用的插件 id 列表（= plugins/<id>/ 的目录名）
+    },
     # 「自我人设」：玩家为自己写的人物设定，作为 system 的**一段**注入（段名 config:player_persona，
     # 见 system_prompt.SystemPrompt.set_player_persona）。与 L1 上下文里的「玩家」段**分工不同**：
     # 那一段是 C# 从存档读出来的**游戏事实**（姓名/性别/修为/宗门/关系/位置），这一段是**玩家自述**。
