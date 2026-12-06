@@ -88,3 +88,16 @@ try-except）。单拆一层变异不变红（另一层兜底）——变异脚�
 
 未验证：打包形态（Nuitka/PyInstaller）下外部 .py 动态 import 待打包后实测（开发机已验证）；
 C# 插件 DLL 加载是后续期；未真机。
+
+## 打包部署验证（2026-12-06 下午）
+
+- **PyInstaller 快速打包**（用户指定开发档）：pack_release.py --build-exe，15.8 MB，泄漏扫描通过。
+  （Nuitka 发行档也跑了一次，4.6 分钟，产物在 nuitka/AgentLoopServer.exe。）
+- **部署**：deploy_runtime.py 换 exe（md5=d21e6508…）+ DLL（md5=e8b0b6a9…）进游戏目录；
+  编辑器两处 DLL 补齐，**三处 md5 一致**。staleness 检查转绿（Nuitka exe mtime 新于源码）。
+- **打包形态插件加载实证（Phase 3 核心风险）**：临时启用 x_dice，起打包 exe 服务，
+  agent_loop.log 出现 `插件已加载：x_dice v1.0.0（api=1，entry sha256=231d47c7…）`。
+  **证明 PyInstaller frozen 形态下 importlib 加载外部 entry.py 正常** —— 即插即用成立。
+  验完已恢复用户 config（移除临时启用）、停服务。
+- **仍未真机**：游戏内 UI/确认窗反馈链/内置工具实机回归需用户启动游戏验（我无法替代）。
+  通用确认段 +220 的 ModExcel 条目仍需编辑器导出（弹确认窗的扩展工具才需要）。

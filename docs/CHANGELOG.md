@@ -1,5 +1,11 @@
 # 开发日志
 
+## 2026-12-06 · 打包部署 + 打包形态插件加载实证
+
+- PyInstaller 快速打包开发档（15.8 MB，泄漏扫描通过）+ Nuitka 发行档（4.6 分钟）；部署 exe（md5=d21e6508…）+ DLL（md5=e8b0b6a9…）进游戏目录，编辑器两处补齐三处 md5 一致；staleness 检查转绿。
+- **Phase 3 核心风险实证**：临时启用 x_dice 起打包 exe 服务，日志出现「插件已加载：x_dice v1.0.0（entry sha256=231d47c7…）」——证明 PyInstaller frozen 形态下 importlib 加载外部 entry.py 正常，即插即用成立。验完恢复用户 config、停服务。
+- 没验证的：游戏内 UI/确认窗反馈链/内置工具实机回归需用户启动游戏验；通用确认段 +220 的 ModExcel 条目需编辑器导出。
+
 ## 2026-12-06 · 接口层三期：插件发现/加载（feat/tool-registry）
 
 - 为什么：一/二期让新增工具只改一处，但仍要改仓库代码。本期让扩展工具**放个插件目录就启用**：用户数据根 plugins/<id>/（plugin.json + entry.py），config.plugins.enabled 显式启用，注册表装配期自动加载，插件工具自动接好全部接线点。
