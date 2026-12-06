@@ -38,6 +38,7 @@ SPLIT_CLASSES = (
     "ToolExecutor", "ToolArgs", "QueryTool", "SectQueryTool", "RelationTool",
     "MovementTool", "ActionTool", "EconomyTool", "AcquireTool", "TeamTool",
     "IntimService", "PropsService", "NativeActionService",
+    "ToolRegistryCore", "ToolRegistry",
 )
 
 _TOOL_CLASS_RE = None

@@ -1,5 +1,12 @@
 # 开发日志
 
+## 2026-12-06 · 接口层二期：C# 工具注册表（feat/tool-registry）
+
+- 为什么：一期收编了 Python 侧，但碰游戏世界的新工具仍要在 C# 改 switch/IsActionTool/BattleFlowCore.Grade/ActionWatcher 多处硬编码清单。本期把 C# 侧也收编进注册表：一个扩展游戏工具 = 实现 IToolExecutor + 注册一份 ToolMeta，分发/忙碌闸/战斗闸/完成开窗全部自动接线。
+- 纯核 ToolRegistryCore（零 Unity/Newtonsoft，可独立单测）+ 接线层 ToolRegistry；ToolVerdict 枚举移进纯核共享。内置零行为变化（保留 team 两处既存差异）；扩展动作工具战斗处置默认 Queue（保守）。通用确认段 ModIds +220，反馈链（DramaGate/WsClient 挂起补发）与工具名无关零改动复用。
+- 验证：ToolRegistryCoreTests 45 + BattleFlowCoreTests 126 + 全量 C# 36 工程全绿；8 条接线契约；变异 9/9 捕获；端到端模拟扩展游戏工具穿越 Python 闸门+身份注入+路由 C# 桥+结果回传。Python 全量 2444 通过/36 跳过/1 失败（exe staleness，与代码无关）。详见 [features/tool-registry.md](features/tool-registry.md) §6。
+- 没验证的：未真机（C# 执行/确认窗/回传需打包 DLL 部署后实机）；exe 未重新打包；通用确认段 ModExcel 条目需编辑器导出。
+
 ## 2026-12-06 · 接口层一期：Python 工具注册表（feat/tool-registry）
 
 - 为什么：新增一个工具过去要手改十几处（schemas 四份清单 / unit_refs 指人表 / catalog 目录 / text_render 渲染器 / room_flow 群聊特判 / dialogue_agent 忙碌闸与落定特判 / bridge 桩 / system_prompt 装配），漏一处就静默出错。本期把全部接线点收敛成一份 ToolSpec，注册进注册表，各消费方改读注册表——**新增扩展工具只需注册一份 spec，按 kind 自动接好忙碌/群聊/结构/身份/渲染/目录/执行各闸门**。

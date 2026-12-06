@@ -43,3 +43,29 @@
    ④保留键测试改用扩展独有键 recipient_id（内置表没有它，回退内置表会漏抹）；
    ⑨工具表测试改查 system_prompt.assemble 真的装了扩展工具。
    这正是"测试要钉接线点行为、不是锁字面量"的体现。
+
+## 二期：C# 工具注册表（同分支续做）
+
+详见 [features/tool-registry.md](../../features/tool-registry.md) §6。要点：
+- `ToolRegistryCore.cs`（纯核，零 Unity/Newtonsoft）+ `ToolRegistry.cs`（接线层 IToolExecutor）。
+  ToolExecutor 分发 / IsActionTool / BattleFlowCore.Grade 表外 / ActionWatcher / DescribeAction
+  全部改读注册表；ToolVerdict 枚举移进纯核（共享）。
+- 内置零行为变化：ToolRegistryCoreTests 拿 BattleFlowCore.Grade 当 oracle 逐名比对。
+  **保留 team 两处既存差异**（Battle=Pass、QueueWhenBusy=false）——变异测试抓出我最初
+  把 team 标 Queue 会改变旧行为，已修正。
+- 扩展动作工具战斗处置默认 Queue（保守）；通用确认段 ModIds +220（ModExcel 需编辑器导出）。
+- 反馈链（DramaGate/WsClient 挂起补发）与工具名无关，零改动复用。
+
+验证：ToolRegistryCoreTests 45 + BattleFlowCoreTests 126 + 全量 C# 36 工程全绿；
+test_cs_tool_registry_contract.py 8 条接线契约；mutate_check_cs_tool_registry.py 9/9 捕获。
+端到端模拟扩展游戏工具 x_tea：Python 闸门放行 + 身份注入 target_id 到达 C# 帧 + 路由到桥
++ 结果回传渲染；忙碌时被 Python 闸拦下（不到 C#）。
+Python 全量 2444 通过 / 36 跳过 / 1 失败（exe staleness，与代码无关）。
+
+过程修复：ToolVerdict 移动后 BattleFlowSim/TeamJoinCoreTests 需补链接纯核；
+6 个锁旧 C# 字面量的 Python 契约测试（switch case / ActionTools HashSet / Grade 结尾 /
+自检类清单 / 立绘扫描误读注释）按"钉接线点"指引替换；注释里的 ShowConfirm(通用段,…)
+措辞会被立绘扫描器误当调用点，已改写。
+
+未验证：未真机（C# 执行/确认窗/回传需打包 DLL 部署后实机）；exe 未重新打包；
+通用确认段 ModExcel 条目需编辑器导出。

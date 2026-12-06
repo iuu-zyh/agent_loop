@@ -70,15 +70,21 @@ def _py_action_tools() -> set[str]:
 
 
 def _cs_action_tools() -> set[str]:
-    """解析 `ActionWatcher.cs` 里手抄的 `ActionTools` 集合。"""
-    src = _read(ACTION_WATCHER)
-    m = re.search(
-        r"HashSet<string>\s+ActionTools\s*=\s*new\s+HashSet<string>\(StringComparer\.Ordinal\)\s*\{(.*?)\}",
-        src, re.S,
-    )
-    assert m, "ActionWatcher.cs 里找不到 ActionTools 集合初始化"
-    names = set(re.findall(r'"([^"]+)"', m.group(1)))
-    assert names, "ActionWatcher.ActionTools 解析为空"
+    """解析 C# 注册表纯核里 `Kind = ToolKind.Action` 的工具（接口层二期）。
+
+    手抄清单已收编进注册表（ToolRegistryCore.RegisterBuiltinMeta）；这里从元数据表
+    解析动作工具集合 —— 与 Python ACTION_TOOLS 对账的契约不变，只是真相来源换成注册表。
+    """
+    src = _read(ROOT / "csharp" / "tools" / "ToolRegistryCore.cs")
+    m = re.search(r"RegisterBuiltinMeta\(\)\s*\{(.*?)\n        \}", src, re.S)
+    assert m, "ToolRegistryCore.cs 里找不到 RegisterBuiltinMeta"
+    body = m.group(1)
+    # 每行 Add("name", ToolKind.X, ...)；取 Kind=Action 的名字
+    names = set()
+    for am in re.finditer(r'Add\("([^"]+)",\s*ToolKind\.(\w+)', body):
+        if am.group(2) == "Action":
+            names.add(am.group(1))
+    assert names, "注册表动作工具解析为空"
     return names
 
 

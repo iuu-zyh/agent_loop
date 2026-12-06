@@ -87,10 +87,63 @@ C# 执行器（Phase 2/4）。
 - `scripts/dev/mutate_check_tool_registry.py`：12 条变异逐个回退接线点，对应测试必须变红
   （12/12 捕获）。**判据是行为不是源码字面量**——锁字面量的旧断言已替换。
 
-## 6. 未做（后续期）
+## 6. C# 侧注册表（接口层二期，feat/tool-registry）
+
+C# 侧同构落地：一个碰游戏世界的扩展工具 = **实现 `IToolExecutor` + 注册一份 `ToolMeta`**，
+分发/忙碌闸/战斗闸/完成开窗全部改读注册表，不必再改硬编码清单。
+
+```
+csharp/tools/ToolRegistryCore.cs  纯核（零 Unity/Newtonsoft）：ToolMeta + ToolRegistryCore
+                                  + ToolVerdict 枚举 + RegisterBuiltinMeta（内置元数据）
+csharp/tools/ToolRegistry.cs      接线层：IToolExecutor + DelegateExecutor + 内置执行器注册
+```
+
+`ToolMeta` 字段 → 消费方：
+
+| 字段 | 消费方 |
+|---|---|
+| `Kind`（Readonly/Action） | `ActionWatcher.IsActionTool`（完成开窗）、忙碌闸 |
+| `Battle`（Pass/Queue/RejectOps）+ `RejectOps`/`PassOps` | `BattleFlowCore.Grade` 表外工具处置 |
+| `QueueWhenBusy` | `ToolExecutor.IsActionTool`（排队闸，镜像旧白名单） |
+| `Verb` | `ToolExecutor.DescribeAction` 扩展工具人话动词 |
+| 执行器（`IToolExecutor.Execute`） | `ToolExecutor.Execute` 分发（替代 switch） |
+
+**反馈链零改动**：执行器返回 `ToolResult.Ok/Fail`；要玩家确认就调 `ShowDramaService`
+通用确认窗（`ModIds.DramaExtensionBase` = +220 段）返回 `__pending__` 标记 ——
+`DramaGate`/`WsClient` 按 slot/reqId 补发 response 给 Python，整条链与工具名无关。
+
+**两条铁律**（与 Python 侧同）：
+1. 内置零行为变化：内置元数据与改造前硬编码表逐字一致（`ToolRegistryCoreTests` 拿
+   `BattleFlowCore.Grade` 当 oracle 逐名比对）。**保留两处既存差异**：team 的
+   `Battle=Pass`（旧 Grade 不含 team）、`QueueWhenBusy=false`（旧 IsActionTool 不含 team）。
+2. 扩展动作工具未声明战斗处置默认 **Queue**（保守，绝不默认放行改世界）。
+
+**新增扩展游戏工具示例**：
+```csharp
+public class XTeaTool : IToolExecutor {
+    public JObject Execute(JObject args) {
+        var actor = ToolArgs.BindActor(args, out _, out var fail);
+        if (fail != null) return fail;
+        // ... 碰 g.world ...
+        return ToolResult.Ok(new { served = true });
+    }
+}
+ToolRegistry.Register(new XTeaTool(), new ToolMeta {
+    Name = "x_tea", Kind = ToolKind.Action, Verb = "给{0}奉茶",
+});
+```
+Python 侧再注册同名 spec（无 executor → 路由到 C# 桥），双端即接好。
+
+**验证**：`ToolRegistryCoreTests` 45 项 + `BattleFlowCoreTests` 126 项 + 全量 C# 36 工程全绿；
+`tests/test_cs_tool_registry_contract.py` 8 条接线点契约；
+`scripts/dev/mutate_check_cs_tool_registry.py` 9/9 变异捕获。
+端到端模拟：扩展游戏工具穿过 Python 闸门 + 身份注入 + 路由到 C# 桥 + 结果回传渲染；
+忙碌时被 Python 闸拦下（不到 C#）。
+
+## 7. 未做（后续期）
 
 - 插件发现/加载（用户目录 entry.py / plugin.dll）—— Phase 3/4。
-- C# 执行注册表 + 元数据驱动战斗/忙碌闸 —— Phase 2。
-- 战斗闸（C# BattleFlowCore.Grade）对扩展工具的处置：本期 Python 侧不碰 C#，扩展游戏工具
-  的战斗处置待 Phase 2 元数据化；纯 Python 工具不经 C# 战斗闸。
+- 通用确认段 +220 的 **ModExcel 条目需编辑器导出**（缺条目会静默不开窗 → 超时）；
+  不弹确认窗的扩展工具不需要。
+- **未真机**：C# 执行/确认窗/结果回传需打包 DLL 部署后实机跑一次（单测+变异已覆盖纯逻辑）。
 - UI 开放 / 配置扩展 —— Phase 5/6。

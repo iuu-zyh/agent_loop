@@ -232,12 +232,21 @@ CS_METHODS = {
 # ---------------------------------------------------------------------------
 
 def test_dispatch_matches_tool_order():
-    """C# Execute 的 case 分支 == schemas.TOOL_ORDER（少一个 = 模型能调但没人接）。"""
+    """C# 分发经注册表，且注册表执行器覆盖 schemas.TOOL_ORDER（少一个 = 模型能调但没人接）。
+
+    接口层二期：switch 已收编进注册表（ToolRegistry.Executor）。判据从"锁 case 字面量"
+    改为"注册表执行器集合 == TOOL_ORDER + 分发真的查注册表"——钉的是接线点，不是字面量。
+    """
     S = _schemas()
-    src = _cs_tools.tool_src()
-    body = _method_body(src, "public JObject Execute(string name, JObject args)")
-    cases = re.findall(r'case "([^"]+)":', body)
-    assert cases == S.TOOL_ORDER, f"C# 分发 {cases} != TOOL_ORDER {S.TOOL_ORDER}"
+    reg = _read(ROOT / "csharp" / "tools" / "ToolRegistry.cs")
+    # 注册表为每个内置工具登记了执行器（_executors["name"] = ...）
+    execs = set(re.findall(r'_executors\["([^"]+)"\]\s*=', reg))
+    assert execs == set(S.TOOL_ORDER), (
+        f"注册表执行器 {sorted(execs)} != TOOL_ORDER {sorted(S.TOOL_ORDER)}（少一个 = 模型能调但没人接）")
+    # 分发真的查注册表（而不是另写一份 switch）
+    exe = _read(ROOT / "csharp" / "tools" / "ToolExecutor.cs")
+    body = _method_body(exe, "public JObject Execute(string name, JObject args)")
+    assert "ToolRegistry.Executor(name)" in body, "ToolExecutor 分发没有查注册表"
 
 
 def test_every_schema_param_is_read_by_csharp():

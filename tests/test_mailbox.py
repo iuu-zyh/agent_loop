@@ -133,7 +133,10 @@ def test_mail_op_passes_the_battle_gate():
     """
     src = (ROOT / "csharp" / "state" / "BattleFlowCore.cs").read_text(encoding="utf-8")
     grade = src[src.index("public static ToolVerdict Grade("):]
-    grade = grade[:grade.index("return ToolVerdict.Pass;\n        }")]
+    # 接口层二期：Grade 末尾改为查注册表（表外工具），内置 chuan_hua 例外仍在硬编码段。
+    # 取到方法结束（下一个方法 RejectText 之前）即可。
+    end = grade.find("public static string RejectText(")
+    grade = grade[:end] if end > 0 else grade
     assert 'op == "chuan_hua"' in grade, (
         "Grade 没有 chuan_hua 例外 —— 捎话会被排进战斗队列（话被拖后，甚至丢掉）")
     # 例外必须排在"整个 social_relation 一律 Queue"那句之前，否则永远命中不到（死分支）

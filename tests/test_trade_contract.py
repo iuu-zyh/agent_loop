@@ -19,6 +19,7 @@ from pathlib import Path
 import _cs_tools  # 工具层多文件聚合（见 tests/_cs_tools.py）
 
 SRC = _cs_tools.TOOL_SRC
+ROOT = Path(__file__).resolve().parents[1]
 def _method_body(src: str, signature: str) -> str:
     """按大括号配平从签名处截出方法体。"""
     i = src.index(signature)
@@ -92,7 +93,10 @@ def test_trade_gated_by_confirm_window():
         "trade 应复用 economy_item 段：DramaGate 全局同时只允许一个挂起窗，且壳条目正文/选项"
         "全部运行时覆盖，新占一段只会在 ModExcel 里多一条永远用不到的登记"
     )
-    assert "case \"trade\"" in src, "ToolExecutor.Execute 没有分发 trade"
+    # 接口层二期：分发收编进注册表，判据改为注册表执行器接线（不再锁 switch 字面量）
+    reg = (ROOT / "csharp" / "tools" / "ToolRegistry.cs").read_text(encoding="utf-8")
+    assert '_executors["trade"]' in reg and "EconomyTool.Trade(a)" in reg, \
+        "注册表没有分发 trade（模型调用会返回 unknown tool）"
     print("✓ trade：确认窗 + DramaGate 挂起 + 复用 economy 段")
 
 

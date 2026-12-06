@@ -28,6 +28,7 @@
   <ItemGroup>
     <!-- 被测源码：与模组编译的是同一个文件，不是副本 -->
     <Compile Include="..\..\state\BattleFlowCore.cs" />
+    <Compile Include="..\..\tools\ToolRegistryCore.cs" />
     <Compile Include="..\..\state\TeamJoinCore.cs" />
   </ItemGroup>
 
