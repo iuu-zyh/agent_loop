@@ -32,9 +32,10 @@
 /// ★ 09-24 新增：通讯录快捷键 **C**（`TickContactHotkey`）★
 /// 它不是"F 键复活"—— 键位、判据、帧去重、日志四样都齐：
 ///   · 键位 C：不在游戏 `DefaultKeys.json` 任何一条里（见方法注释的排查表）；
-///   · 判据：`HotkeyCore.Decide` 四条（我们的界面 / 输入框 / 战斗中 / isEnableMap=False）；
+///   · 判据：`HotkeyCore.Decide` 五条（我们的界面 / 传音簿顶层 / 输入框 / 战斗中 / isEnableMap=False）；
 ///   · **帧去重**：正是对着上面那条教训写的（重复注册的回调里，同帧第二份必须跳过）；
-///   · **只开不关**：走 `ContactPanelOpener.RequestOpen`（已开着时不响应，不误关）。
+///   · **开/关同键**（12-10 需求改动）：没开 → `RequestOpen`；传音簿是最上层 → `RequestClose`。
+///     对话窗/配置/须知在最上层时仍不响应（各面板自己的 ✕/ESC 收口，不被 C 代关）。
 /// 判定核在 `UI/HotkeyCore.cs`（零 Unity 依赖、可单测：`csharp/tests/HotkeyCoreTests`）。
 /// </summary>
 #if AB_UI
@@ -148,14 +149,15 @@ namespace AgentLoopBridge
         private static HotkeyCore.Reason _lastHotkeyBlock = HotkeyCore.Reason.Fire;
 
         /// <summary>
-        /// 通讯录快捷键（C）的接线：读输入 → 喂判据核 → 触发/日志。
+        /// 通讯录快捷键（C）的接线：读输入 → 喂判据核 → 开/关分流 → 触发/日志。
         /// 判定规则全在 `HotkeyCore.Decide`（纯逻辑、可单测）；这里只做 Unity/工程的接线。
         ///
-        /// 需求原文（09-24）三条，对应关系：
+        /// 需求演变：09-24 三条（不重叠 / 战斗中不触发 / 自己界面开着不触发）+
+        /// 12-10 一条（**再按 C 关掉传音簿**，替代旧的"只开不关"）。对应关系：
         ///   ① 不与游戏快捷键重叠 → 键位 C（见上）；
         ///   ② 与游戏快捷键行为一致：战斗中不触发 → `BattleActive()` + `FastKeyGate.MapEnabled()`；
-        ///   ③ 自己的对话窗/配置/传音簿开着时不触发 → `HotkeyGate.OurPanelOpen()`
-        ///      （顺带覆盖输入框聚焦 —— 打字时的字母键属于输入，不是快捷键）。
+        ///   ③ 对话窗/配置/须知开着时不触发 → `OurPanelOpen()` 且非传音簿顶层
+        ///      （传音簿自己开着 → 走关闭分支；输入框聚焦仍拦 —— 搜索框里 C 是打字）。
         /// </summary>
         private static void TickContactHotkey()
         {
@@ -164,14 +166,15 @@ namespace AgentLoopBridge
             catch { return; }
             if (!pressed) return;      // 常态早退：不查任何判据（每帧只这一次 GetKeyDown）
 
-            bool uiOpen = false, focused = false, mapOk = true, battle = false;
+            bool uiOpen = false, contacts = false, focused = false, mapOk = true, battle = false;
             try { uiOpen = HotkeyGate.OurPanelOpen(); } catch { }
+            try { contacts = HotkeyGate.ContactsTopmost(); } catch { }
             try { focused = HotkeyGate.InputFocused(); } catch { }
             try { mapOk = FastKeyGate.MapEnabled(); } catch { }
             try { battle = NpcInitiativeMonitor.BattleActive(); } catch { }
 
             HotkeyCore.Decision d = HotkeyCore.Decide(Time.frameCount, _lastHotkeyFrame, true,
-                                                      uiOpen, focused, mapOk, battle);
+                                                      uiOpen, focused, mapOk, battle, contacts);
             _lastHotkeyFrame = d.NewLastFrame;
 
             // 日志带上两个现场值：真机第一次实验就是靠它核对"战斗里 isEnableMap 到底是不是 False"
@@ -181,9 +184,13 @@ namespace AgentLoopBridge
             if (d.Fire)
             {
                 _lastHotkeyBlock = HotkeyCore.Reason.Fire;
-                ModMain.P("[Hotkey] 传音簿快捷键 C 命中" + tail);
-                try { ContactPanelOpener.RequestOpen(); }
-                catch (Exception e) { ModMain.P("[Hotkey] 打开传音簿失败: " + e.Message); }
+                ModMain.P("[Hotkey] 传音簿快捷键 C 命中" + (d.Close ? "（关闭）" : "（打开）") + tail);
+                try
+                {
+                    if (d.Close) ContactPanelOpener.RequestClose();
+                    else ContactPanelOpener.RequestOpen();
+                }
+                catch (Exception e) { ModMain.P("[Hotkey] 快捷键处理失败: " + e.Message); }
                 return;
             }
 

@@ -23,10 +23,13 @@
 ------------------------------------------------------------------------------------
   ① 同帧去重必须存在、且在**所有判据之前**（F9/F10/F11「按了没反应」的根因是帧回调重复注册）；
   ② 键位是 C、只在一处定义；`_lastHotkeyFrame` 初值必须是 -1（0 会吃掉游戏第 0 帧）；
-  ③ 四条判据都接上了，且"记帧与响应解耦"（被拦的按下同样记账，防同帧重复打日志）；
-  ④ 语义是"**只开不关**"（`RequestOpen` → `TryOpenNow(toggle: false)`），不是 Toggle；
+  ③ 判据都接上了（界面/传音簿顶层/输入框/战斗/游戏闸），且"记帧与响应解耦"
+     （被拦的按下同样记账，防同帧重复打日志）；
+  ④ 语义（12-10 起）是"**开/关同键**"：没开 → `RequestOpen`（`toggle: false`，不误关）；
+     传音簿顶层 → `RequestClose`（只关不开）；对话窗/配置/须知顶层 → 不响应；
   ⑤ 失败姿态：`MapEnabled` 读不到要**放行**（快捷键不许因一次反射失败永久静默失效）；
-  ⑥ 日志：命中行按用户指定文案打（含 isEnableMap/battle 现场值），拦截原因**同原因只打一次**。
+  ⑥ 日志：命中行按用户指定文案打（含 isEnableMap/battle 现场值 + 开/关方向），
+     拦截原因**同原因只打一次**。
 """
 from __future__ import annotations
 
@@ -109,7 +112,7 @@ def test_frame_dedup_exists_and_precedes_all_criteria():
     """
     i_dedup = CORE_SRC.index("if (frame == lastFrame)")
     i_mark = CORE_SRC.index("d.NewLastFrame = frame;")
-    i_ui = CORE_SRC.index("if (ourUiOpen)")
+    i_ui = CORE_SRC.index("if (ourUiOpen && !contactsTopmost)")
     assert i_dedup < i_mark < i_ui, (
         "同帧去重/记帧的位置被挪到判据之后 —— 重复注册的回调会让一次按键响应多次"
         "（正是 F9/F10/F11「按了没反应」的复现路径）"
@@ -121,7 +124,7 @@ def test_blocked_press_still_consumes_frame():
     """被拦下的按下**同样**要记账（`d.NewLastFrame = frame;` 在判据之前）——
     否则同帧第二份回调会把同一次按下的日志再打一遍（去重白做、日志翻倍）。"""
     i_mark = CORE_SRC.index("d.NewLastFrame = frame;")
-    i_ui = CORE_SRC.index("if (ourUiOpen)")
+    i_ui = CORE_SRC.index("if (ourUiOpen && !contactsTopmost)")
     assert i_mark < i_ui, "记帧被写在第一条判据之后：被拦的按下不记账，同帧会重复处理"
 
 
@@ -162,11 +165,13 @@ def _tick_body() -> str:
     return _body(HOTKEYS_SRC, "private static void TickContactHotkey()")
 
 
-def test_wiring_feeds_all_four_criteria():
-    """四判据一个都不能少：界面（需求 3）/ 输入框 / 战斗（需求 2）/ 游戏闸。"""
+def test_wiring_feeds_all_criteria():
+    """判据一个都不能少：界面（需求 3）/ 传音簿顶层（12-10 关闭分流）/ 输入框 /
+    战斗（需求 2）/ 游戏闸。"""
     body = _tick_body()
     for probe, why in (
-        ("HotkeyGate.OurPanelOpen()", "需求 3：我们的对话/配置/通讯录开着时不触发"),
+        ("HotkeyGate.OurPanelOpen()", "需求 3：我们的对话/配置开着时不触发"),
+        ("HotkeyGate.ContactsTopmost()", "12-10：传音簿顶层 = 再按 C 关闭的分流依据"),
         ("HotkeyGate.InputFocused()", "输入框聚焦时不触发（字母键属于输入）"),
         ("NpcInitiativeMonitor.BattleActive()", "需求 2：战斗中不触发"),
         ("FastKeyGate.MapEnabled()", "游戏闸（isEnableMap）：与游戏快捷键同款时机"),
@@ -175,6 +180,8 @@ def test_wiring_feeds_all_four_criteria():
     assert "HotkeyCore.Decide(Time.frameCount, _lastHotkeyFrame, true," in body, \
         "没有把帧号与判据喂给判定核（规则被绕过了）"
     assert "ContactPanelOpener.RequestOpen();" in body, "命中了但没有唤出传音簿"
+    assert "if (d.Close) ContactPanelOpener.RequestClose();" in body, \
+        "关闭方向没有真正按 d.Close 分流（写死条件=形同删除，12-10 需求会静默失效）"
 
 
 def test_on_frame_calls_the_tick():
@@ -195,18 +202,30 @@ def test_hit_log_line_and_scene_values():
 
 
 # ---------------------------------------------------------------------------
-# ④ 语义：只开不关
+# ④ 语义：开/关同键（12-10 用户改需求，替代 09-24 的"只开不关"）
 # ---------------------------------------------------------------------------
 
 
-def test_hotkey_open_is_open_only_not_toggle():
-    """★核心★ 快捷键 = "唤出"，已开着时**不许**把它关掉（需求原文第三条）。
-    已开时接线层就已拦下（OurPanelOpen），这里再靠 `toggle: false` 的
-    "已开则不动"兜一层 —— 两层都不会误关。"""
+def test_hotkey_open_path_is_open_only_not_toggle():
+    """★核心★ 打开路径保持"唤出"语义：`RequestOpen` → `TryOpenNow(toggle: false)`，
+    挂起的兑现也绝不误关。关闭是**另一个入口**（`RequestClose`），不共用 Toggle。"""
     body = _body(OPENER_SRC, "public static void RequestOpen()")
     assert "TryOpenNow(toggle: false)" in body, "快捷键走了开关语义 —— 已开着时会误关"
     assert "toggle: true" not in body, "快捷键不该有开关分支"
     assert "ArmPending()" in body, "未就绪时没有挂起意图（玩家会以为快捷键失效）"
+
+
+def test_hotkey_close_path_only_close():
+    """关闭路径（`RequestClose`，12-10）三条不变式：
+      · 先 `ClearPending()` —— 否则"按 C 关掉，0.6s 后挂起的打开意图又自己弹出来"；
+      · 只关不开 —— 不出现任何 Show/Toggle 调用（单一语义，与打开路径互不越界）；
+      · 收口复用 `ContactPresenter.Hide()` —— 与 ✕/ESC 同一条关闭路（清选择模式/重置搜索/
+        交给游戏 UI 管理器），不另开第二条。"""
+    body = _body(OPENER_SRC, "public static void RequestClose()")
+    assert "ClearPending();" in body.split("inst")[0] or "ClearPending();" in body, \
+        "关闭没先废弃挂起的打开意图（会关掉后又自己弹出来）"
+    assert "inst.Hide();" in body, "关闭没走 ContactPresenter.Hide()（✕/ESC 同款收口）"
+    assert "Show(" not in body and "Toggle" not in body, "关闭路径混进了打开语义"
 
 
 def test_direct_click_still_toggle_and_pending_fulfilment_unchanged():
@@ -237,14 +256,17 @@ def test_map_enabled_fails_open():
 
 
 def test_hotkey_gate_split_criteria_share_one_source():
-    """`OurPanelOpen` / `InputFocused` 是 `Compute` 的**同一实现拆分**（判据只写一处）。
-    快捷键日志要区分"被界面拦"与"被输入框拦"，但两条规则不许各写一份（本工程
-    在"判据写两处"上栽过：改一处另一处漂移）。"""
+    """`OurPanelOpen` / `InputFocused` / `ContactsTopmost` 都收敛到 `OwnUiProbe` 一处实现。
+    快捷键日志要区分"被界面拦"与"被输入框拦"，关闭分流要问"最上层是不是传音簿"，
+    但几条规则不许各写一份（本工程在"判据写两处"上栽过：改一处另一处漂移）。"""
     compute = _body(GATE_SRC, "private static bool Compute()")
     assert "if (OurPanelOpen()) return true;" in compute, "Compute 没复用 OurPanelOpen"
     assert "if (InputFocused()) return true;" in compute, "Compute 没复用 InputFocused"
     assert "OwnUiProbe.OpenPanelName() != null" in _body(GATE_SRC, "internal static bool OurPanelOpen()"), \
         "OurPanelOpen 不是 OwnUiProbe 实现（三面板判据漂移）"
+    top_body = _body(GATE_SRC, "internal static bool ContactsTopmost()")
+    assert "OwnUiProbe.OpenPanelName() == OwnUiProbe.PanelContacts" in top_body, \
+        "ContactsTopmost 没走 OwnUiProbe 唯一判据（面板名/顺序会漂移）"
     assert GATE_SRC.count("private static bool Compute()") == 1, "Compute 被复制"
 
 

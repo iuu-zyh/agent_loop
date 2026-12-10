@@ -84,7 +84,7 @@ namespace AgentLoopBridge
                 KeyCap = "C",
                 Lines = new[]
                 {
-                    "按 C 打开通讯录，Esc 关掉最上面那层。",
+                    "按 C 打开通讯录，再按一次 C 收起；Esc 关掉最上面那层。",
                     "这个窗口开着的时候，游戏自己的快捷键不会响应，放心打字。",
                 },
             },

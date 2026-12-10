@@ -39,8 +39,13 @@ namespace AgentLoopBridge
         /// <summary>一次按下的判定结果。</summary>
         public struct Decision
         {
-            /// <summary>是否响应这次按键。</summary>
+            /// <summary>是否响应这次按键（打开或关闭，方向看 `Close`）。</summary>
             public bool Fire;
+
+            /// <summary>响应方向：true = 关闭传音簿（二次按 C），false = 打开。
+            /// 仅当传音簿是最上层面板时为真（12-10 需求：C 开/关同键）。
+            /// `Fire` 为假时无意义。</summary>
+            public bool Close;
 
             /// <summary>原因（`Fire` 为真时等于 `Reason.Fire`）。</summary>
             public Reason Why;
@@ -52,18 +57,25 @@ namespace AgentLoopBridge
         /// <summary>
         /// 判定一次按下。判据顺序 = 日志原因的优先级，**不是随手排的**：
         ///   ① 同帧去重（必须最先：重复注册的回调里第二份看到的是同一帧同一个键）；
-        ///   ② 我们的界面 → ③ 输入框 → ④ 战斗 → ⑤ 游戏闸（isEnableMap）。
+        ///   ② 我们的界面（非传音簿顶层）→ ③ 输入框 → ④ 战斗 → ⑤ 游戏闸（isEnableMap）。
         /// ②③ 是"玩家在跟我们自己的 UI 交互"，④⑤ 是"游戏此刻不许用快捷键"。
         /// ④ 排在 ⑤ 前面是为了诊断价值：报"战斗中"是确定的事实（`isBattle` 直读），
         /// 报 isEnableMap=False 是推论（还可能是剧情 / 读档 / 模态），
         /// 两者分开报，真机第一次实验就能把"游戏闸到底在哪些场景关"校准出来。
+        ///
+        /// `contactsTopmost`（12-10 起）：传音簿是最上层面板时，按下 = **关闭**（Fire+Close）。
+        /// 关闭路径仍过 ③④⑤ 三道闸：搜索框聚焦时 C 是打字、战斗/剧情中不响应 ——
+        /// 与打开路径同一套拦阻，只是响应方向相反。对话窗/配置/须知在最上层时不关（保持旧行为，
+        /// 那些面板各自有 ✕/ESC 收口）。
         /// </summary>
         public static Decision Decide(int frame, int lastFrame, bool pressed,
                                       bool ourUiOpen, bool inputFocused,
-                                      bool mapEnabled, bool battleActive)
+                                      bool mapEnabled, bool battleActive,
+                                      bool contactsTopmost)
         {
             Decision d;
             d.Fire = false;
+            d.Close = false;
             d.Why = Reason.Fire;
             d.NewLastFrame = lastFrame;
 
@@ -76,12 +88,16 @@ namespace AgentLoopBridge
             // 否则同帧第二份回调会把同一次按下的日志再打一遍（去重就白做了）。
             d.NewLastFrame = frame;
 
-            if (ourUiOpen) { d.Why = Reason.OurUiOpen; return d; }
+            // 我们的界面开着、但最上层**不是**传音簿（对话窗/配置/须知）→ 不响应（旧行为）。
+            // 传音簿自己开着时不再走这条拦截 —— 那是"二次按 C 关闭"的入口（12-10 需求）。
+            if (ourUiOpen && !contactsTopmost) { d.Why = Reason.OurUiOpen; return d; }
             if (inputFocused) { d.Why = Reason.InputFocused; return d; }
             if (battleActive) { d.Why = Reason.InBattle; return d; }
             if (!mapEnabled) { d.Why = Reason.MapDisabled; return d; }
 
             d.Fire = true;
+            // 防御：Close 只在两个判据一致时成立（接线层同源 OwnUiProbe，本不该分叉）
+            d.Close = ourUiOpen && contactsTopmost;
             d.Why = Reason.Fire;
             return d;
         }

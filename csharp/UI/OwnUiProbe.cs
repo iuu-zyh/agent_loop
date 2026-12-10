@@ -28,6 +28,10 @@ namespace AgentLoopBridge
 {
     internal static class OwnUiProbe
     {
+        /// <summary>传音簿的界面名（`OpenPanelName` 返回值）。C 键的"二次按下关闭"判据
+        /// （`HotkeyGate.ContactsTopmost`）比对它 —— 字面量只写这一处，别处引用常量。</summary>
+        internal const string PanelContacts = "传音簿";
+
         /// <summary>开着的界面名（给日志用）；一个都没开返回 null。</summary>
         internal static string OpenPanelName()
         {
@@ -38,7 +42,7 @@ namespace AgentLoopBridge
             try { if (NoticePanel.IsShowing) return "须知"; } catch { }
             try { if (AbConfigPanel.IsShowing) return "配置面板"; } catch { }
             try { if (AbChatPanel.IsShowing) return "对话窗"; } catch { }
-            try { if (AbContactPanel.IsShowing) return "传音簿"; } catch { }
+            try { if (AbContactPanel.IsShowing) return PanelContacts; } catch { }
             return null;
         }
 

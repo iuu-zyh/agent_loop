@@ -92,13 +92,12 @@ namespace AgentLoopBridge
         }
 
         /// <summary>
-        /// 快捷键入口（C）：**只开不关**（09-24 用户需求：「点击一个按钮直接唤出打开通讯录 UI」，
-        /// 且「传音簿已经打开的情况下不会触发快捷键」）。
+        /// 快捷键入口（C）· 打开路径（09-24 需求）。已开着时**不该**从这里关 ——
+        /// 关闭走 `RequestClose`（12-10 起 C 同键二次按下），判据在 `HotkeyCore.Decide`
+        /// 里分流（`Decision.Close`），两条路径各自单一语义，不会互相误伤。
         ///
-        /// 与 `Toggle()` 的差别是语义、不是实现：玩家按快捷键的诉求是"**唤出**传音簿"，
-        /// 已开时**不该**走 Toggle 的"再按一下关掉"（那会变成"按了反而消失"）。
-        /// 已开时在接线层就已被拦掉（`HotkeyGate.OurPanelOpen` 判据），
-        /// 这里再靠 `TryOpenNow(toggle: false)` 的"已开则不动"兜一层 —— 两层都不会误关。
+        /// 与 `Toggle()` 的差别是语义、不是实现：点「传」按钮走 `Toggle`（开关一体），
+        /// 快捷键拆成开/关两个入口，方便日志与契约各自钉死。
         ///
         /// 未就绪时与点按钮**同一条**"待开重试"：挂起 → 每帧重试 → 闸门一开自动兑现
         /// （5s 超时则如实告知原因）。
@@ -107,6 +106,30 @@ namespace AgentLoopBridge
         {
             if (TryOpenNow(toggle: false)) return;
             ArmPending();
+        }
+
+        /// <summary>
+        /// 快捷键入口（C）· 关闭路径（12-10 用户需求：「再按 C 应该能关掉」）。
+        /// 只在传音簿是最上层面板时被接线层调用（判据核保证），语义单一：**只关不开**。
+        ///
+        /// 先 `ClearPending()`：若还挂着"待开"意图（按 C 时闸门未开、面板还没弹出来），
+        /// 玩家紧接着又按了一次 = 改主意，挂起的意图必须作废 —— 否则会出现
+        /// "按了 C 关掉，过 0.6s 又自己弹出来"。
+        ///
+        /// 关闭本体走 `ContactPresenter.Hide()` —— 与 ✕ / ESC **同一条**收口
+        /// （清选择模式、重置搜索、交给游戏 UI 管理器关，见 Hide 的注释），
+        /// 不另开第二条关闭路径。
+        /// </summary>
+        public static void RequestClose()
+        {
+            ClearPending();
+            ContactPresenter inst = null;
+#if AB_UI
+            inst = AbContactPanel.GetAlivePresenter();
+#else
+            inst = ModMain.ContactPresenterInstance;
+#endif
+            if (inst != null && inst.IsOpen) inst.Hide();
         }
 
         /// <summary>
