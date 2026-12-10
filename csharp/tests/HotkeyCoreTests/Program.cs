@@ -4,15 +4,18 @@
 //   ① 不与游戏快捷键重叠；
 //   ② 与游戏快捷键行为一致：**战斗中不触发**；
 //   ③ 自己的对话窗 / 配置面板 / 传音簿**开着时不触发**。
+// 12-10 需求变更：③ 收窄 —— **传音簿开着时再按 C = 关闭**（开/关同键）；
+//   对话窗/配置/须知在最上层仍不触发；关闭路径同样过输入框/战斗/游戏闸三道拦阻。
 // 判定规则被切成零 Unity 依赖的核（UI/HotkeyCore.cs），本文件把每条规则钉死。
 //
 // 覆盖（每条都对应一个**会在真机静默现形**的分支）：
 //   ① 同帧去重：重复注册的帧回调里第二份必须跳过（F9/F10/F11"按了没反应"的根因）；
-//   ② 四条拦截判据各自生效，且**被拦下的按下同样消耗该帧**（防同帧重复打日志）；
-//   ③ 判据优先级稳定（日志原因可预期：界面 → 输入框 → 战斗 → 游戏闸）；
+//   ② 各条拦截判据生效，且**被拦下的按下同样消耗该帧**（防同帧重复打日志）；
+//   ③ 判据优先级稳定（日志原因可预期）；
 //   ④ 未按下不消耗任何状态；
 //   ⑤ 下一帧重按能正常触发（去重不误伤）；`frame=0` 不被初值吃掉（故初值必须是 -1）；
-//   ⑥ Describe 文案：五个原因互不相同且非空（日志是唯一的现场诊断面）。
+//   ⑥ Describe 文案：各原因互不相同且非空（日志是唯一的现场诊断面）；
+//   ⑦ 开/关分流（12-10）：传音簿顶层 → Fire+Close，且拦阻闸对关闭同样有效。
 
 using System;
 using System.Collections.Generic;
@@ -39,8 +42,9 @@ namespace AgentLoopBridge.Tests
         /// <summary>判据全开的"世界正常"基线：按下就该触发。</summary>
         private static HotkeyCore.Decision Press(int frame, int last,
                                                 bool uiOpen = false, bool focused = false,
-                                                bool mapOk = true, bool battle = false)
-            => HotkeyCore.Decide(frame, last, true, uiOpen, focused, mapOk, battle);
+                                                bool mapOk = true, bool battle = false,
+                                                bool contacts = false)
+            => HotkeyCore.Decide(frame, last, true, uiOpen, focused, mapOk, battle, contacts);
 
         private static int Main()
         {
@@ -54,6 +58,7 @@ namespace AgentLoopBridge.Tests
             TestBlockerPriority();
             TestFrameZeroNotEaten();
             TestDescribeCoverage();
+            TestContactsToggleClose();
 
             Console.WriteLine();
             if (_fails.Count == 0)
@@ -66,12 +71,13 @@ namespace AgentLoopBridge.Tests
             return 1;
         }
 
-        // ---------- ① 基线：世界正常 + 按下 → 触发 ----------
+        // ---------- ① 基线：世界正常 + 按下 → 触发（方向 = 打开） ----------
 
         private static void TestFireBaseline()
         {
             var d = Press(100, -1);
             Eq("正常按下 → Fire", d.Fire, true);
+            Eq("正常按下 → 方向=打开（Close=false）", d.Close, false);
             Eq("正常按下 → Why=Fire", d.Why, HotkeyCore.Reason.Fire);
             Eq("正常按下 → 记账本帧", d.NewLastFrame, 100);
         }
@@ -102,7 +108,8 @@ namespace AgentLoopBridge.Tests
         {
             var d = HotkeyCore.Decide(100, 55, pressed: false,
                                       ourUiOpen: false, inputFocused: false,
-                                      mapEnabled: true, battleActive: false);
+                                      mapEnabled: true, battleActive: false,
+                                      contactsTopmost: false);
             Eq("未按下：不触发", d.Fire, false);
             Eq("未按下：原因=NotPressed", d.Why, HotkeyCore.Reason.NotPressed);
             Eq("未按下：不改记账", d.NewLastFrame, 55);
@@ -196,6 +203,43 @@ namespace AgentLoopBridge.Tests
             Check("Describe 的四条拦截原因里区分'界面'与'输入框'",
                   HotkeyCore.Describe(HotkeyCore.Reason.OurUiOpen).Contains("界面")
                   && HotkeyCore.Describe(HotkeyCore.Reason.InputFocused).Contains("输入框"));
+        }
+
+        // ---------- ⑨ 开/关分流（12-10：传音簿顶层再按 C = 关闭） ----------
+
+        private static void TestContactsToggleClose()
+        {
+            // 传音簿是最上层（uiOpen 与 contacts 同源于 OwnUiProbe，一起为真）→ Fire + Close
+            var d = Press(500, -1, uiOpen: true, contacts: true);
+            Eq("传音簿顶层按下 → Fire", d.Fire, true);
+            Eq("传音簿顶层按下 → 方向=关闭", d.Close, true);
+            Eq("传音簿顶层按下 → 记账本帧", d.NewLastFrame, 500);
+
+            // 关闭路径**同样过三道闸**：搜索框里按 c 是打字、战斗中/剧情闸关时不许动
+            Eq("传音簿顶层+输入框聚焦 → 拦（报输入框，不误关）",
+               Press(501, -1, uiOpen: true, focused: true, contacts: true).Why,
+               HotkeyCore.Reason.InputFocused);
+            Eq("传音簿顶层+战斗 → 拦（报战斗）",
+               Press(502, -1, uiOpen: true, battle: true, contacts: true).Why,
+               HotkeyCore.Reason.InBattle);
+            Eq("传音簿顶层+游戏闸关 → 拦（报 MapDisabled）",
+               Press(503, -1, uiOpen: true, mapOk: false, contacts: true).Why,
+               HotkeyCore.Reason.MapDisabled);
+
+            // 拦截的按下也消耗该帧：同帧第二份必须 SameFrame（防止重复注册把关闭跑两遍）
+            var b = Press(504, -1, uiOpen: true, focused: true, contacts: true);
+            var b2 = Press(504, b.NewLastFrame, uiOpen: true, focused: true, contacts: true);
+            Eq("传音簿顶层被拦的同帧第二份 → SameFrame", b2.Why, HotkeyCore.Reason.SameFrame);
+
+            // 其它面板在最上层（uiOpen 真、contacts 假）→ 维持旧拦截，不代关
+            var o = Press(505, -1, uiOpen: true, contacts: false);
+            Eq("对话窗/配置/须知顶层 → 仍拦（报界面）", o.Why, HotkeyCore.Reason.OurUiOpen);
+            Eq("被拦分支不带关闭方向", o.Close, false);
+
+            // 防御：判据分叉（contacts 真、uiOpen 假）时 Fire 也不给 Close ——
+            // 接线层两者同源不该出现，这里钉的是核自身的不变式
+            var x = Press(506, -1, uiOpen: false, contacts: true);
+            Eq("判据分叉（uiOpen=false+contacts=true）→ Fire 但方向=打开", x.Fire && !x.Close, true);
         }
     }
 }

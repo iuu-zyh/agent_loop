@@ -107,6 +107,17 @@ namespace AgentLoopBridge
             return false;
         }
 
+        /// <summary>分项判据：传音簿此刻是不是我们界面的**最上层**（C 键二次按下 = 关闭的依据，
+        /// 12-10 需求）。与 `OurPanelOpen` 同走 `OwnUiProbe.OpenPanelName`，判据只有一处实现；
+        /// 快捷键是低频事件，多问一次 `OpenPanelName()` 不构成成本。</summary>
+        internal static bool ContactsTopmost()
+        {
+#if AB_UI
+            try { return OwnUiProbe.OpenPanelName() == OwnUiProbe.PanelContacts; } catch { }
+#endif
+            return false;
+        }
+
         /// <summary>分项判据：有没有输入框正被编辑（打字时字母键属于输入，不该触发快捷键）。</summary>
         internal static bool InputFocused()
         {
