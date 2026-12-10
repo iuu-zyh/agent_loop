@@ -415,6 +415,262 @@ namespace AgentLoopBridge
             return rt.gameObject;
         }
 
+        // ==================================================================
+        // 分类筛选条（12-10 功能）—— 全部运行时新建，与「临时」Tab/行内 ✕ 同一条路线：
+        // 旧 `.ab` 预制件不动、不重打包；AB 版与代码构建版共用同一套几何，不会漂成两套版式。
+        // ==================================================================
+
+        /// <summary>筛选条的节点引用包（Presenter 只管挂点击与换文案）。</summary>
+        public sealed class FilterBarRefs
+        {
+            public GameObject Bar;              // 整条轨道（好友页外全隐藏）
+            public RectTransform Rt;
+            public ScrollRect Scroll;
+            public RectTransform Content;       // 胶囊都排这里
+            public GameObject InputRow;         // 「＋新建」就地输入层（默认隐藏）
+            public InputField Input;
+            public GameObject OkButton;
+            public GameObject CancelButton;
+        }
+
+        /// <summary>建分类筛选条：Tabs 下沿（-96）与列表上沿之间塞不进，
+        /// 于是**整条列表让位 34px**（顶距 104→138 由 Presenter 现改，隐藏时改回）。
+        /// 横向 ScrollRect：自建分类可以无限加，胶囊排不下也不能叠死（叠死的症状
+        /// 与「临时」Tab 当年一样是"看得见点不动"，零报错）。</summary>
+        public static FilterBarRefs BuildFilterBar(Transform bg)
+        {
+            var refs = new FilterBarRefs();
+            var track = MakeImage("CatFilterBar", bg,
+                ChatUiBuilder.MakeSlicedSprite(TrackBg, 14, 6), TrackBg, Image.Type.Sliced);
+            track.anchorMin = new Vector2(0.5f, 1f); track.anchorMax = new Vector2(0.5f, 1f);
+            track.pivot = new Vector2(0.5f, 1f);
+            track.sizeDelta = new Vector2(352f, 30f);
+            track.anchoredPosition = new Vector2(0f, -100f);
+            refs.Bar = track.gameObject;
+            refs.Rt = track;
+
+            var scrollGo = MakeRect("CatFilterScroll", track);
+            Stretch(scrollGo, 2f, 2f, 2f, 2f);
+            var scroll = scrollGo.gameObject.AddComponent<ScrollRect>();
+            scroll.horizontal = true; scroll.vertical = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 24f;
+            var vp = MakeRect("Viewport", scrollGo);
+            Stretch(vp, 0f, 0f, 0f, 0f);
+            vp.gameObject.AddComponent<RectMask2D>();
+            vp.gameObject.AddComponent<CanvasRenderer>();
+            scroll.viewport = vp;
+            var content = MakeRect("Content", vp);
+            content.anchorMin = new Vector2(0f, 0f); content.anchorMax = new Vector2(0f, 1f);
+            content.pivot = new Vector2(0f, 0.5f);
+            var hlg = content.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.spacing = 6f; hlg.padding = new RectOffset(6, 6, 4, 4);
+            hlg.childControlWidth = true; hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = false; hlg.childForceExpandHeight = false;
+            var fitter = content.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+            scroll.content = content;
+            refs.Scroll = scroll;
+            refs.Content = content;
+            track.gameObject.SetActive(false);   // 显隐由 Presenter 每次渲染决定
+
+            // 「＋新建」就地输入层：盖在整条筛选条上（默认隐藏）。预制件里没有第二个
+            // InputField 可用（SearchInput 归搜索覆盖层），这里独立建一枚。
+            var inputRow = MakeImage("CatNewInputRow", track,
+                ChatUiBuilder.MakeSlicedSprite(CardBg, 14, 6), CardBg, Image.Type.Sliced);
+            Stretch(inputRow, 0f, 0f, 0f, 0f);
+            refs.Input = MakeInputField("CatNewInput", inputRow.transform, "新分类名（≤12字）", 12f, TrackBg);
+            var inpRt = UiRects.SelfOf(refs.Input);
+            inpRt.anchorMin = new Vector2(0f, 0f); inpRt.anchorMax = new Vector2(1f, 1f);
+            inpRt.pivot = new Vector2(0.5f, 0.5f);
+            inpRt.offsetMin = new Vector2(6f, 4f); inpRt.offsetMax = new Vector2(-118f, -4f);
+            refs.OkButton = MakeClickable("CatNewOkBtn", inputRow.transform, "确认", 12f);
+            var okRt = UiRects.SelfOf(refs.OkButton.GetComponent<Image>());
+            okRt.anchorMin = new Vector2(1f, 0f); okRt.anchorMax = new Vector2(1f, 1f);
+            okRt.pivot = new Vector2(1f, 0.5f);
+            okRt.sizeDelta = new Vector2(52f, 22f);
+            okRt.anchoredPosition = new Vector2(-60f, 0f);
+            var okTxt = refs.OkButton.GetComponentInChildren<Text>();
+            if (okTxt != null) okTxt.color = AccentGreen;
+            refs.CancelButton = MakeClickable("CatNewCancelBtn", inputRow.transform, "取消", 12f);
+            var cnRt = UiRects.SelfOf(refs.CancelButton.GetComponent<Image>());
+            cnRt.anchorMin = new Vector2(1f, 0f); cnRt.anchorMax = new Vector2(1f, 1f);
+            cnRt.pivot = new Vector2(1f, 0.5f);
+            cnRt.sizeDelta = new Vector2(52f, 22f);
+            cnRt.anchoredPosition = new Vector2(-6f, 0f);
+            var cnTxt = refs.CancelButton.GetComponentInChildren<Text>();
+            if (cnTxt != null) cnTxt.color = TextFaint;
+            refs.InputRow = inputRow.gameObject;
+            inputRow.gameObject.SetActive(false);
+            return refs;
+        }
+
+        /// <summary>一枚筛选胶囊。宽度按字数现算（两字 ≈48，"导入游戏关系"六字 ≈104），
+        /// 高度固定 24。选中态 = 青绿底白粗字（与 ✓ 传音键同色 —— 玩家认得这是"当前生效"）。</summary>
+        public static GameObject BuildFilterChip(Transform content, string name, string label)
+        {
+            var rt = MakeImage(name, content,
+                ChatUiBuilder.MakeSlicedSprite(Color.white, 12, 5), Color.white, Image.Type.Sliced);
+            var le = rt.gameObject.AddComponent<LayoutElement>();
+            le.preferredWidth = 20f + Mathf.Max(2, label.Length) * 13f;
+            le.preferredHeight = 22f;
+            rt.gameObject.AddComponent<Button>().targetGraphic = rt.GetComponent<Image>();
+            var txt = MakeText("Label", rt, label, 12f, TextSub, TextAnchor.MiddleCenter);
+            Stretch(UiRects.SelfOf(txt), 2f, 0f, 2f, 0f);
+            return rt.gameObject;
+        }
+
+        /// <summary>筛选胶囊的选中态（只换色不换精灵，同 `SetTabSelected` 的路子）。</summary>
+        public static void SetChipSelected(GameObject chip, bool selected)
+        {
+            if (chip == null) return;
+            var img = chip.GetComponent<Image>();
+            if (img != null) img.color = selected ? AccentGreen : Color.white;
+            var txt = chip.GetComponentInChildren<Text>(true);
+            if (txt != null)
+            {
+                txt.color = selected ? Color.white : TextSub;
+                txt.fontStyle = selected ? FontStyle.Bold : FontStyle.Normal;
+            }
+        }
+
+        /// <summary>导入确认侧边栏（覆盖列表区的白卡）。用户拍板：曾被玩家删过的人
+        /// **逐个或批量确认**才拉回 —— 所以每行自带勾选，底部三键。
+        /// 位置 = 列表区（顶 138 起、底让开状态栏），盖住列表而不是弹在面板外。</summary>
+        public sealed class ImportPanelRefs
+        {
+            public GameObject Panel;
+            public Text Title;
+            public Text Sub;
+            public RectTransform ListContent;
+            public GameObject SelectAllButton;
+            public GameObject ConfirmButton;
+            public Text ConfirmText;
+            public GameObject CancelButton;
+        }
+
+        public static ImportPanelRefs BuildImportPanel(Transform bg)
+        {
+            var refs = new ImportPanelRefs();
+            var card = MakeImage("CatImportPanel", bg,
+                ChatUiBuilder.MakeSlicedSprite(CardBg, 16, 8), CardBg, Image.Type.Sliced);
+            card.anchorMin = new Vector2(0.5f, 1f); card.anchorMax = new Vector2(0.5f, 1f);
+            card.pivot = new Vector2(0.5f, 1f);
+            card.sizeDelta = new Vector2(352f, 330f);
+            card.anchoredPosition = new Vector2(0f, -144f);
+            refs.Panel = card.gameObject;
+            card.gameObject.SetActive(false);
+
+            var title = MakeText("Title", card, "确认拉入", 14f, TextDark, TextAnchor.MiddleCenter);
+            title.fontStyle = FontStyle.Bold;
+            var tRt = UiRects.SelfOf(title);
+            tRt.anchorMin = new Vector2(0f, 1f); tRt.anchorMax = new Vector2(1f, 1f);
+            tRt.pivot = new Vector2(0.5f, 1f);
+            tRt.offsetMin = new Vector2(12f, -30f); tRt.offsetMax = new Vector2(-12f, -6f);
+            refs.Title = title;
+
+            var sub = MakeText("Sub", card, "", 11f, TextFaint, TextAnchor.MiddleCenter);
+            var sRt = UiRects.SelfOf(sub);
+            sRt.anchorMin = new Vector2(0f, 1f); sRt.anchorMax = new Vector2(1f, 1f);
+            sRt.pivot = new Vector2(0.5f, 1f);
+            sRt.offsetMin = new Vector2(12f, -50f); sRt.offsetMax = new Vector2(-12f, -30f);
+            refs.Sub = sub;
+
+            var scrollGo = MakeRect("ListScroll", card);
+            scrollGo.anchorMin = new Vector2(0f, 0f); scrollGo.anchorMax = new Vector2(1f, 1f);
+            scrollGo.offsetMin = new Vector2(8f, 46f); scrollGo.offsetMax = new Vector2(-8f, -54f);
+            var scroll = scrollGo.gameObject.AddComponent<ScrollRect>();
+            scroll.horizontal = false; scroll.vertical = true;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            var vp = MakeRect("Viewport", scrollGo);
+            Stretch(vp, 0f, 0f, 0f, 0f);
+            vp.gameObject.AddComponent<RectMask2D>();
+            vp.gameObject.AddComponent<CanvasRenderer>();
+            scroll.viewport = vp;
+            var content = MakeRect("Content", vp);
+            content.anchorMin = new Vector2(0f, 1f); content.anchorMax = Vector2.one;
+            content.pivot = new Vector2(0.5f, 1f);
+            var vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
+            vlg.spacing = 4f; vlg.padding = new RectOffset(6, 6, 4, 4);
+            vlg.childControlWidth = true; vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true; vlg.childForceExpandHeight = false;
+            var fitter = content.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            scroll.content = content;
+            refs.ListContent = content;
+
+            refs.SelectAllButton = MakeClickable("ImpAllBtn", card.transform, "全选", 12f);
+            var aRt = UiRects.SelfOf(refs.SelectAllButton.GetComponent<Image>());
+            aRt.anchorMin = new Vector2(0f, 0f); aRt.anchorMax = new Vector2(0f, 0f);
+            aRt.pivot = new Vector2(0f, 0f);
+            aRt.sizeDelta = new Vector2(64f, 28f);
+            aRt.anchoredPosition = new Vector2(12f, 10f);
+            var aTxt = refs.SelectAllButton.GetComponentInChildren<Text>();
+            if (aTxt != null) aTxt.color = AccentGreen;
+
+            refs.ConfirmButton = MakeClickable("ImpOkBtn", card.transform, "确认拉入", 12f);
+            var cRt = UiRects.SelfOf(refs.ConfirmButton.GetComponent<Image>());
+            cRt.anchorMin = new Vector2(0.5f, 0f); cRt.anchorMax = new Vector2(0.5f, 0f);
+            cRt.pivot = new Vector2(0.5f, 0f);
+            cRt.sizeDelta = new Vector2(120f, 28f);
+            cRt.anchoredPosition = new Vector2(20f, 10f);
+            refs.ConfirmText = refs.ConfirmButton.GetComponentInChildren<Text>();
+            if (refs.ConfirmText != null) { refs.ConfirmText.color = Color.white; }
+            var cImg = refs.ConfirmButton.GetComponent<Image>();
+            if (cImg != null) cImg.color = AccentGreen;
+
+            refs.CancelButton = MakeClickable("ImpCancelBtn", card.transform, "取消", 12f);
+            var xRt = UiRects.SelfOf(refs.CancelButton.GetComponent<Image>());
+            xRt.anchorMin = new Vector2(1f, 0f); xRt.anchorMax = new Vector2(1f, 0f);
+            xRt.pivot = new Vector2(1f, 0f);
+            xRt.sizeDelta = new Vector2(64f, 28f);
+            xRt.anchoredPosition = new Vector2(-12f, 10f);
+            var xTxt = refs.CancelButton.GetComponentInChildren<Text>();
+            if (xTxt != null) xTxt.color = TextFaint;
+            return refs;
+        }
+
+        /// <summary>侧边栏里的一行（名字 + 右侧勾选态按钮）。勾选态由调用方经
+        /// `SetImportRowChecked` 翻转 —— 与行内复选框同理，**可见状态必须跟着点击动**，
+        /// 09-17 那次"计数在动、绿勾永不亮"的事故就是漏了这条。</summary>
+        public static GameObject BuildImportRow(Transform content, string name, string label, out Text state)
+        {
+            var rt = MakeImage(name, content,
+                ChatUiBuilder.MakeSlicedSprite(PageBg, 10, 4), PageBg, Image.Type.Sliced);
+            var le = rt.gameObject.AddComponent<LayoutElement>();
+            le.preferredHeight = 30f; le.flexibleWidth = 1f;
+            var txt = MakeText("Name", rt, label, 13f, TextDark, TextAnchor.MiddleLeft);
+            var nRt = UiRects.SelfOf(txt);
+            nRt.anchorMin = new Vector2(0f, 0f); nRt.anchorMax = new Vector2(1f, 1f);
+            nRt.pivot = new Vector2(0.5f, 0.5f);
+            nRt.offsetMin = new Vector2(12f, 0f); nRt.offsetMax = new Vector2(-84f, 0f);
+            var btnGo = MakeImage("Toggle", rt,
+                ChatUiBuilder.MakeSlicedSprite(TrackBg, 10, 4), TrackBg, Image.Type.Sliced);
+            btnGo.anchorMin = new Vector2(1f, 0.5f); btnGo.anchorMax = new Vector2(1f, 0.5f);
+            btnGo.pivot = new Vector2(1f, 0.5f);
+            btnGo.sizeDelta = new Vector2(72f, 24f);
+            btnGo.anchoredPosition = new Vector2(-8f, 0f);
+            btnGo.gameObject.AddComponent<Button>().targetGraphic = btnGo.GetComponent<Image>();
+            state = MakeText("State", btnGo, "待选", 12f, TextFaint, TextAnchor.MiddleCenter);
+            Stretch(UiRects.SelfOf(state), 0f, 0f, 0f, 0f);
+            return rt.gameObject;
+        }
+
+        public static void SetImportRowChecked(GameObject row, bool isChecked)
+        {
+            if (row == null) return;
+            var btn = row.transform.Find("Toggle");
+            if (btn == null) return;
+            var img = btn.GetComponent<Image>();
+            if (img != null) img.color = isChecked ? AccentGreen : TrackBg;
+            var st = btn.Find("State") != null ? btn.Find("State").GetComponent<Text>() : null;
+            if (st != null)
+            {
+                st.text = isChecked ? "已选" : "待选";
+                st.color = isChecked ? Color.white : TextFaint;
+            }
+        }
+
         // ---- 工厂 ----
         private static GameObject MakeClickable(string name, Transform parent, string label, float fontSize)
         {

@@ -1,5 +1,29 @@
 # 开发日志
 
+## 2026-12-10 · 通讯录分类筛选 + 自建分类 + AI 感知（feat/contact-categories）
+
+- 为什么：用户要求通讯录除「好友」外有细分类（道侣/妻子=道侣/亲人/师傅…）、分类筛选、
+  玩家自建名录（如"仇人名录"）、每个分类可增删人物。拍板：筛选条放好友页 Tab 下
+  （300px 轨道塞不下新 Tab）；自动分类交给玩家管理 + 「导入游戏关系」，曾被玩家删过的人
+  导入时走侧边栏逐个/批量确认（墓碑机制，绝不静默复活）；分类并进 L1 上下文让 AI 感知。
+- Python：`categories.json`（按存档分档，原子写 + 未定档闸）+ 六个 RPC
+  （list/create/delete/add_members/remove_member/import）+ `categories_of` →
+  DialogueAgent 注入 `raw["player_tags"]` → SystemPrompt 新增「玩家名录」差分段。
+- C#：判据核 `ContactCategoryCore`（关系映射/导入三分/名字校验，零 Unity）；
+  `ContactStore` 分类镜像 + 乐观翻转 + `ResetForWorld` 一并清；`ContactDuty` 五组 RPC
+  带世界闸；`ContactPresenter` 运行时新建筛选条/胶囊/就地输入层/导入侧边栏（旧 `.ab` 可用），
+  新 `PickMode.CatAdd` 复用 SelectBar；分类视图 ✕ = 移出本名录、不套隐藏过滤、候选剔死者。
+- 验证到哪：Python 定向全绿（新增 22 条：store 12 + rpc 2 + context 契约 5 + UI 接线 5，
+  另更新三条既有护栏形状）；C# 37 工程全绿（新增 ContactCategoryCoreTests 33 断言）；
+  变异验证 4/4 捕获（删 RequestCategories/ConfirmPick 分派/隐藏特判/改内置名 各自变红）；
+  主工程 0 警 0 错；已部署成对产物（DLL `d48e3c21…` / exe `eb753e12…`）进 ModExportData。
+  详见 [features/contact-categories.md](features/contact-categories.md)。
+- 没验证的：**未实机** —— 筛选条版式（列表让位 34px 后行区高度）、＋新建输入层打字、
+  导入侧边栏勾选确认、分类 ✕ 两段确认、AI 回合里「玩家名录」段实际出现，需重启游戏实测；
+  编辑器工程不在本机（F:\mod 不存在），两处编辑器拷贝未同步（下次在编辑器机上导出前需补）。
+  本机测试环境缺 openpyxl，`test_team_tool_contract` 两条读配表的用例报 ModuleNotFound
+  （与本次改动无关，历史环境差异）。
+
 ## 2026-12-10 · 通讯录 C 键改为开/关同键（再按一次收起）
 
 - 为什么：用户实机反馈「按 C 打开通讯录后只能 ESC 关，再按 C 无反应」。09-24 的"只开不关"是当时需求，现按新需求改为同键切换；对话窗/配置/须知顶层仍不响应，搜索框打字、战斗、剧情闸三道拦阻对关闭同样生效。

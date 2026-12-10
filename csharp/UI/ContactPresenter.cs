@@ -123,6 +123,7 @@ namespace AgentLoopBridge
             Delete,   // 解散选群：列表源 = 群（多选），确认 → dissolve_room（两段确认）
             Invite,   // 拉人进群：列表源 = 联系人**减去已在群里的人**，确认 → add_room_members
             Kick,     // 踢人出群：列表源 = 本群成员，确认 → kick_room_member（两段确认）
+            CatAdd,   // 分类加人（12-10）：列表源 = 好友页**减去已在分类里的人**，确认 → add_category_members
         }
 
         private ContactPanelRefs _refs;
@@ -131,6 +132,29 @@ namespace AgentLoopBridge
         private Tab _tab = Tab.Friend;
         private string _search = "";
         private UnityEngine.Events.UnityAction<string> _onSearchChangedAction;
+
+        // ── 分类筛选（12-10 功能）──
+        /// <summary>当前筛选的分类名（空 = 全部）。只在好友页有意义：切 Tab / 关面板一律复位
+        /// （与 `_search`/`_pick` 同一个"下次打开从干净状态开始"的契约）。</summary>
+        private string _catFilter = "";
+        /// <summary>筛选条（运行时新建；AB 预制件里没有它，路线同「临时」Tab 胶囊）。</summary>
+        private ContactUiBuilder.FilterBarRefs _filterBar;
+        /// <summary>导入确认侧边栏（墓碑人物逐个/批量确认；用户拍板 12-10）。</summary>
+        private ContactUiBuilder.ImportPanelRefs _importPanel;
+        /// <summary>侧边栏当前待确认名单（名字，按拼音序）。</summary>
+        private readonly List<string> _importNeed = new List<string>();
+        /// <summary>侧边栏里已勾选的人。与 `_importNeed` 分开存：清空时机不同
+        /// （重开侧边栏要清勾选，名单本身由回包覆盖）。</summary>
+        private readonly List<string> _importChecked = new List<string>();
+        /// <summary>本次导入上行的候选快照（第二次带 confirm 的调用必须带**同一批**候选，
+        /// Python 只处理 candidates ∩ confirm 的人）。</summary>
+        private List<KeyValuePair<string, string>> _importCands = new List<KeyValuePair<string, string>>();
+        /// <summary>「删除分类」的两段确认（不可恢复：成员名单随分类一起没）。</summary>
+        private readonly TwoStepConfirm _delCatConfirm = new TwoStepConfirm();
+        /// <summary>列表顶距：筛选条隐藏时 104（预制件出厂），显示时 138（让出 34px 一条）。
+        /// 数值来自 `ContactUiBuilder.BuildFilterBar` 的轨道几何（-100 起、30 高 + 4 缝）。</summary>
+        private const float ListTopNormal = 104f;
+        private const float ListTopFiltered = 138f;
 
         // ── 群聊页状态 ──
         private readonly List<RoomEntry> _rooms = new List<RoomEntry>();
@@ -228,6 +252,36 @@ namespace AgentLoopBridge
             // 「临时」页的 Tab 胶囊：必须在上面那批 Attach **之后**建 —— 建的时候要重新挂一次
             // 点击（克隆不会带走运行期 AddListener 的监听，见 EnsureTempTab 内注释）。
             EnsureTempTab();
+            EnsureCategoryUi();
+        }
+
+        /// <summary>建分类筛选条 + 导入侧边栏（12-10，全部运行时新建；理由同 `EnsureTempTab`：
+        /// 旧 `.ab` 也能用，不必进 Unity 重打包）。幂等；失败降级 = 筛选功能整块不可达，
+        /// 面板其余部分照常（`MissingOptional` 那套取向）。</summary>
+        private void EnsureCategoryUi()
+        {
+            if (_refs == null || _refs.Window == null) return;
+            var bg = _refs.Window.transform;
+            try
+            {
+                if (_filterBar == null)
+                {
+                    _filterBar = ContactUiBuilder.BuildFilterBar(bg);
+                    ClickUtils.Attach(GetButton(_filterBar.OkButton), CommitNewCategory);
+                    ClickUtils.Attach(GetButton(_filterBar.CancelButton), CancelNewCategory);
+                }
+                if (_importPanel == null)
+                {
+                    _importPanel = ContactUiBuilder.BuildImportPanel(bg);
+                    ClickUtils.Attach(GetButton(_importPanel.SelectAllButton), ImportSelectAll);
+                    ClickUtils.Attach(GetButton(_importPanel.ConfirmButton), ImportConfirm);
+                    ClickUtils.Attach(GetButton(_importPanel.CancelButton), ImportCancel);
+                }
+            }
+            catch (System.Exception e)
+            {
+                ModMain.P("[ContactPresenter] EnsureCategoryUi: " + e);
+            }
         }
 
         /// <summary>
@@ -443,6 +497,7 @@ namespace AgentLoopBridge
                 ContactDuty.RequestSessions();
                 ContactDuty.RequestHidden();     // 隐藏名单（行内 ✕ 的"关系层隐藏"侧）
                 ContactDuty.RequestKnownContacts();   // 关系层快照（死者不消失的依据）
+                ContactDuty.RequestCategories();      // 分类名录（筛选条的数据源，12-10）
             }
             else
             {
@@ -468,6 +523,11 @@ namespace AgentLoopBridge
             ClearPick();
             // 重置搜索：下次打开从干净状态开始（SearchOverlay 随之关闭；此刻 _isOpen 已 false，RenderCurrent 空转）
             CloseSearch();
+            // 分类筛选同样复位（12-10）：筛选态/半开的侧边栏/没提交完的分类名都不该跨面板活下来
+            _catFilter = "";
+            _delCatConfirm.Disarm();
+            CloseImportPanel();
+            if (_filterBar != null && _filterBar.InputRow != null) _filterBar.InputRow.SetActive(false);
             // 方案 A 契约：关闭交给游戏管理器（动画/CloseUIEnd 事件/登记摘除全归它）。
             // 绝不自己 SetActive(false)/Destroy——那正是本轮"世界输入被门控"的根因。
             AbContactPanel.CloseViaManager();
@@ -495,6 +555,11 @@ namespace AgentLoopBridge
             // 切 Tab 一律退出选择模式：否则「群聊→好友→群聊」会带着上一轮的选中回来，
             // 而中途切换时列表源已经变过，玩家会看到一个自己没勾过的选中集合。
             ClearPick();
+            // 分类筛选只在好友页有意义（12-10）：切 Tab 即复位，回来从「全部」看起 ——
+            // 留着会让「最近/临时」页顶着一行不生效的胶囊，看起来像筛选坏了。
+            _catFilter = "";
+            _delCatConfirm.Disarm();
+            CloseImportPanel();
             _tab = tab;
             RenderCurrent();
         }
@@ -827,10 +892,13 @@ namespace AgentLoopBridge
             }
 
             List<ContactEntry> rows;
+            bool inCatView = _tab == Tab.Friend && _catFilter.Length > 0
+                             && _pick == PickMode.None && _search.Length == 0;
             if (_search.Length > 0)
             {
                 // 搜索**跨全部页面**（含「临时」）：它是"按名字找人"的功能，玩家记得名字却
                 // 想不起在哪一页时不该被页签挡住。行副标题会标出「传音过」，看得见它属于哪类。
+                // 分类视图同理不参与：搜索时筛选条已隐藏，✕ 也回到"删好友/隐藏"的通用语义。
                 rows = _contacts.FindAll(MatchSearch);
             }
             else if (_tab == Tab.Temp)
@@ -873,6 +941,12 @@ namespace AgentLoopBridge
                 if (recent.Count > RECENT_MAX) recent.RemoveRange(RECENT_MAX, recent.Count - RECENT_MAX);
                 rows = recent;
             }
+            else if (inCatView)
+            {
+                // 分类视图（12-10）：列表 = 这个名录的成员名单（Python categories.json 的镜像）。
+                // 成员顺序按加入序（玩家的整理痕迹），不套好友页的拼音序。
+                rows = BuildCategoryRows();
+            }
             else
             {
                 // 「好友」页 = 关系层 ∪ 手动层。**必须滤掉 `HeardOnly` 的行**：
@@ -880,19 +954,24 @@ namespace AgentLoopBridge
                 //（否则每个跟我说过话的陌生人都杵在好友簿里，好友列表就失去意义了）。
                 rows = _contacts.FindAll(c => !IsTempOnly(c));
             }
-            // 建群/拉人：**已故的人不能入群**（选人的两个入口都走这一支，故在这里一刀切）。
-            // 好友页照常显示他们 —— 死亡不改名单成员，只是不能再一起做事。
-            if (_pick == PickMode.Create || _pick == PickMode.Invite)
+            // 建群/拉人/分类加人：**已故的人不能入群/入名录**（选人的入口都走这一支，一刀切）。
+            // 好友页/分类页照常显示他们 —— 死亡不改名单成员，只是不能再一起做事。
+            if (_pick == PickMode.Create || _pick == PickMode.Invite || _pick == PickMode.CatAdd)
                 rows = rows.FindAll(c => c != null && !c.Dead);
             // 拉人：把已在群里的人从列表里摘掉 —— 「列表里能勾的」必须恰好等于「拉了会有用的人」。
             // 不摘的话，勾一个已在群里的好友会得到一个"成功但没变化"的回执（Python 的
             // add_member 对已在群里的人返回 False，`added` 里没有他），玩家只会觉得没反应。
             if (_pick == PickMode.Invite) rows = ExcludeRoomMembers(rows);
+            // 分类加人同理：已在名录里的人不该出现在候选里（勾了也只是"成功但没变化"）。
+            if (_pick == PickMode.CatAdd) rows = ExcludeCategoryMembers(rows);
             // 隐藏名单过滤（09-26 用户拍板）：隐藏者不渲染；**好友优先** —— 被重新加为好友的人
             // 必须显示（玩家显式加好友 = 明确要联系），即便名单里还留着记录。
             // 放在渲染层而不是 `_contacts`：名单保持全量，"踢人"等按其它来源渲染的页面不受影响。
-            rows = ExcludeHidden(rows);
+            // ★ 分类视图**不套**隐藏过滤（12-10）：名录成员是玩家显式放进来的 ——
+            //   当年"把他从列表隐藏"挡不住"今天我自己把他记进仇人名录"，后者是更新的一句表态。
+            if (!inCatView) rows = ExcludeHidden(rows);
 
+            UpdateFilterBar();
             RebuildRows(rows);
 
             // 状态条
@@ -929,6 +1008,12 @@ namespace AgentLoopBridge
                     StatusDim);
             else if (_tab == Tab.Recent)
                 SetStatus(rows.Count == 0 ? "暂无最近互动（聊过天的好友会出现在这里）" : "按最近互动排序", StatusDim);
+            else if (inCatView)
+                SetStatus(rows.Count == 0
+                    ? (_catFilter == "好友" ? "还没有手动添加的好友（NPC 面板里点「加好友」）"
+                                          : "「" + _catFilter + "」还是空的 —— 点「＋加人」自己挑，内置分类还能「导入游戏关系」")
+                    : "名录「" + _catFilter + "」共 " + rows.Count + " 人 · ✓ 传音 · ✕ 移出本名录",
+                    StatusDim);
             else if (!ContactStore.ManualLoaded && _ws != null)
                 SetStatus("好友按字母排序（通讯录名单加载中…）", StatusDim);
             else if (rows.Count > MAX_ROWS)
@@ -1159,7 +1244,7 @@ namespace AgentLoopBridge
                 _refs.SelectCountLabel.text = "将解散 " + _selectedRooms.Count + " 个群";
             else if (_pick == PickMode.Kick)
                 _refs.SelectCountLabel.text = "将移出 " + _selectedKick.Count + " 人";
-            else if (_pick == PickMode.Create || _pick == PickMode.Invite)
+            else if (_pick == PickMode.Create || _pick == PickMode.Invite || _pick == PickMode.CatAdd)
                 _refs.SelectCountLabel.text = "已选 " + _selected.Count + " 人";
             else
                 _refs.SelectCountLabel.text = "";
@@ -1263,10 +1348,11 @@ namespace AgentLoopBridge
                 var checkBox = FindChild(clone.transform, "CheckBox");
                 var check = FindChild(clone.transform, "CheckBox/Check");
                 var chatBtnGo = FindChild(clone.transform, "ChatBtn");
-                // 四个选择模式（建群/拉人/踢人）都要复选框；只有普通模式留给 ✓ 传音键。
+                // 四个选择模式（建群/拉人/踢人）+ 分类加人都要复选框；只有普通模式留给 ✓ 传音键。
                 // ★ 踢人用的是**另一份**选中集（`_selectedKick`）：好友名与成员名分开清，
                 //   共用一个 list 会让"拉人勾到一半改去踢人"带着一堆好友名进踢人流程。
-                bool pickMode = _pick == PickMode.Create || _pick == PickMode.Invite || _pick == PickMode.Kick;
+                bool pickMode = _pick == PickMode.Create || _pick == PickMode.Invite
+                                || _pick == PickMode.Kick || _pick == PickMode.CatAdd;
                 bool isKick = _pick == PickMode.Kick;
                 bool isChecked = pickMode && (isKick ? _selectedKick.Contains(e.Name) : _selected.Contains(e.Name));
                 if (checkBox != null) checkBox.SetActive(pickMode);
@@ -1452,6 +1538,34 @@ namespace AgentLoopBridge
         private void OnRemoveRow(ContactEntry e, Text icon)
         {
             if (e == null) return;
+            // ★ 分类视图的 ✕ = 移出本名录（12-10，用户拍板"每个分类里的人物可增可删"）★
+            // 与通用 ✕（删好友/隐藏）互不掺和：从名录移出**不动**游戏关系、不动好友簿、
+            // 也不隐藏这个人 —— 他只从这一份名单里出去，并留下一块墓碑：
+            // 下次「导入游戏关系」会把他列进侧边栏等玩家确认，而不是静默回来。
+            bool catView = _tab == Tab.Friend && _catFilter.Length > 0
+                           && _pick == PickMode.None && _search.Length == 0 && _catFilter != "好友";
+            if (catView)
+            {
+                if (_unfriendArmName != e.Name)
+                {
+                    DisarmUnfriend();
+                    _unfriendArmName = e.Name;
+                    _unfriendArmIcon = icon;
+                    SetRemoveIcon(icon, true);
+                    SetStatus("再点一次 ✕ 确认把「" + e.Name + "」移出名录「" + _catFilter
+                              + "」（游戏里的关系一点不动）", StatusWarn);
+                    return;
+                }
+                DisarmUnfriend();
+                string cat = _catFilter;
+                ModMain.P("[ContactPresenter] 分类 ✕：移出「" + cat + "」 " + e.Name);
+                ContactDuty.RemoveCategoryMember(cat, e.Name);
+                _pendingStatus = "已移出「" + cat + "」：" + e.Name
+                                 + "（下次导入会进侧边栏等你确认，不会自己回来）";
+                _pendingStatusColor = StatusOk;
+                RenderCurrent();
+                return;
+            }
             if (_unfriendArmName != e.Name)
             {
                 // 首击（含"换行点另一行"）：旧武装先复位，本行进入确认态。
@@ -1515,6 +1629,423 @@ namespace AgentLoopBridge
             if (_unfriendArmIcon != null) SetRemoveIcon(_unfriendArmIcon, false);
             _unfriendArmIcon = null;
             _unfriendArmName = "";
+        }
+
+        // ------------------------------------------------------------------
+        // 分类筛选 / 自建分类 / 导入游戏关系（12-10 功能）
+        // ------------------------------------------------------------------
+
+        /// <summary>分类视图的行：按名录的成员顺序取。名录里的人此刻不在 `_contacts`
+        /// （关系已断、又没加过好友）也要出行 —— 名录回答的是"玩家记过谁"，
+        /// 拿不到真身就按快照/已故口径合成一条（与 `MergeDeadIntoContacts` 同形）。</summary>
+        private List<ContactEntry> BuildCategoryRows()
+        {
+            var outp = new List<ContactEntry>();
+            if (_catFilter == "好友")
+            {
+                for (int i = 0; i < _contacts.Count; i++)
+                {
+                    var c = _contacts[i];
+                    if (c != null && c.Manual && !IsTempOnly(c)) outp.Add(c);
+                }
+                return outp;
+            }
+            foreach (var name in ContactStore.CategoryMembers(_catFilter))
+            {
+                if (string.IsNullOrEmpty(name)) continue;
+                var found = _contacts.Find(c => c != null && c.Name == name);
+                if (found != null) { outp.Add(found); continue; }
+                var e = new ContactEntry
+                {
+                    Name = name,
+                    UnitId = ContactStore.CategoryMemberUnitId(_catFilter, name),
+                };
+                if (!string.IsNullOrEmpty(e.UnitId)) e.Exact = true;   // 名录里存的就是精确身份
+                ResolveEntry(e, out _);
+                MarkDeadIfAny(e);
+                outp.Add(e);
+            }
+            return outp;
+        }
+
+        /// <summary>分类加人的候选 = 好友页全量减去已在名录里的人（返回新表，不动 `_contacts`）。</summary>
+        private List<ContactEntry> ExcludeCategoryMembers(List<ContactEntry> rows)
+        {
+            var outp = new List<ContactEntry>();
+            if (rows == null) return outp;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var c = rows[i];
+                if (c == null || ContactStore.InCategory(_catFilter, c.Name)) continue;
+                outp.Add(c);
+            }
+            return outp;
+        }
+
+        /// <summary>筛选条显隐 + 列表顶距让位 + 胶囊重建。
+        /// ★ 显隐必须**每次渲染都显式设**（与 `UpdateBarVisuals` 同一条纪律）：漏一条分支，
+        ///   表现就是"该消失时还挂着 / 该出现时没有"，且零报错。</summary>
+        private void UpdateFilterBar()
+        {
+            if (_filterBar == null || _filterBar.Bar == null) return;
+            bool show = _tab == Tab.Friend && _pick == PickMode.None && _search.Length == 0;
+            _filterBar.Bar.SetActive(show);
+            var srt = _refs != null && _refs.ContactScroll != null
+                ? UiRects.Of(_refs.ContactScroll.transform) : null;
+            if (srt != null)
+            {
+                var om = srt.offsetMax;
+                om.y = show ? -ListTopFiltered : -ListTopNormal;
+                srt.offsetMax = om;
+            }
+            if (!show) return;
+            RebuildChips();
+        }
+
+        /// <summary>重建胶囊行：全部 / 好友 / 内置七类 / 自建（回包序）/ ＋新建；
+        /// 选中分类时追加操作位：导入（内置）/ ＋加人 / 删除分类（自建，两段确认换文案）。
+        /// 每轮全量重建与行列表同一套做法 —— 数量是个位数到十几，成本可忽略，
+        /// 换来的是"高亮态永远与 `_catFilter` 一致"，不会出残留选中。</summary>
+        private void RebuildChips()
+        {
+            var content = _filterBar != null ? _filterBar.Content : null;
+            if (content == null) return;
+            for (int i = content.childCount - 1; i >= 0; i--)
+                UnityEngine.Object.Destroy(content.GetChild(i).gameObject);
+
+            var names = ContactStore.CategoryNames();
+            if (names.Count == 0) names.AddRange(ContactCategoryCore.BuiltinNames);
+
+            AddChip("全部", "全部");
+            AddChip("CatFriend", "好友");
+            foreach (var n in names) AddChip("Cat_" + n, n);
+            AddChip("CatNew", "＋新建");
+
+            if (_catFilter.Length > 0 && _catFilter != "好友" && names.Contains(_catFilter))
+            {
+                if (ContactStore.IsBuiltinCategory(_catFilter)) AddChip("CatImport", "导入游戏关系");
+                AddChip("CatAddBtn", "＋加人");
+                if (!ContactStore.IsBuiltinCategory(_catFilter))
+                    AddChip("CatDel", _delCatConfirm.Armed ? "确认删除？" : "删除分类");
+            }
+        }
+
+        private void AddChip(string name, string label)
+        {
+            var chip = ContactUiBuilder.BuildFilterChip(_filterBar.Content, name, label);
+            if (chip == null) return;
+            bool selected = label == "全部" ? _catFilter.Length == 0 : label == _catFilter;
+            ContactUiBuilder.SetChipSelected(chip, selected);
+            if (name == "CatNew") { ClickUtils.Attach(chip.GetComponent<Button>(), OpenCatInput); return; }
+            if (name == "CatImport") { ClickUtils.Attach(chip.GetComponent<Button>(), OnImportClick); return; }
+            if (name == "CatAddBtn") { ClickUtils.Attach(chip.GetComponent<Button>(), EnterCategoryAdd); return; }
+            if (name == "CatDel") { ClickUtils.Attach(chip.GetComponent<Button>(), OnDeleteCategoryClick); return; }
+            string cat = label == "全部" ? "" : label;
+            ClickUtils.Attach(chip.GetComponent<Button>(), () => SetFilter(cat));
+        }
+
+        private void SetFilter(string cat)
+        {
+            _delCatConfirm.Disarm();
+            CloseImportPanel();
+            _catFilter = cat ?? "";
+            RenderCurrent();
+        }
+
+        // ── ＋新建分类（就地输入层）──
+
+        private void OpenCatInput()
+        {
+            if (_filterBar == null) return;
+            _filterBar.InputRow.SetActive(true);
+            _filterBar.Input.text = "";
+            try { _filterBar.Input.ActivateInputField(); } catch { }
+            SetStatus("输入新分类名（≤12 字），点「确认」创建", StatusDim);
+        }
+
+        private void CancelNewCategory()
+        {
+            if (_filterBar == null) return;
+            _filterBar.InputRow.SetActive(false);
+            RenderCurrent();
+        }
+
+        private void CommitNewCategory()
+        {
+            if (_filterBar == null) return;
+            string nm = (_filterBar.Input.text ?? "").Trim();
+            string err = ContactCategoryCore.ValidateName(nm, ContactStore.CategoryNames());
+            if (err != null)
+            {
+                SetStatus("建不了：" + err, StatusWarn);
+                return;
+            }
+            _filterBar.InputRow.SetActive(false);
+            ContactDuty.ToggleCategory(nm, true);
+            _catFilter = nm;   // 乐观进入新分类（回包校准；Python 拒绝时重拉会把它请出去）
+            _pendingStatus = "已建分类「" + nm + "」—— 点「＋加人」往里放人";
+            _pendingStatusColor = StatusOk;
+            RenderCurrent();
+        }
+
+        // ── ＋加人（复用 SelectBar 的选人模式）──
+
+        private void EnterCategoryAdd()
+        {
+            if (_catFilter.Length == 0 || _catFilter == "好友") return;
+            ClearPick();
+            _pick = PickMode.CatAdd;
+            RenderCurrent();
+        }
+
+        private void ConfirmCategoryAdd()
+        {
+            if (_selected.Count == 0)
+            {
+                SetStatus("请先勾选要放进名录的人", StatusWarn);
+                return;
+            }
+            if (_ws == null || !_ws.IsConnected)
+            {
+                SetStatus(BrainLink.SendBlockedNotice(), StatusWarn);
+                return;
+            }
+            string cat = _catFilter;
+            var items = new List<KeyValuePair<string, string>>();
+            foreach (var n in _selected)
+            {
+                if (string.IsNullOrEmpty(n)) continue;
+                // 精确身份只收 `Exact` 的（同 `SelectedUnitIds` 的铁律：猜来的不许落盘）
+                var e = _contacts.Find(c => c != null && c.Name == n);
+                string uid = e != null && e.Exact && !string.IsNullOrEmpty(e.UnitId) ? e.UnitId : "";
+                items.Add(new KeyValuePair<string, string>(n, uid));
+            }
+            int cnt = items.Count;
+            ClearPick();
+            ContactDuty.AddCategoryMembers(cat, items);
+            _pendingStatus = "已把 " + cnt + " 人放进「" + cat + "」";
+            _pendingStatusColor = StatusOk;
+            RenderCurrent();
+        }
+
+        // ── 删除分类（自建，两段确认）──
+
+        private void OnDeleteCategoryClick()
+        {
+            if (_catFilter.Length == 0 || ContactStore.IsBuiltinCategory(_catFilter)) return;
+            var step = _delCatConfirm.Click(Time.time);
+            if (step == TwoStepConfirm.Step.First)
+            {
+                SetStatus("再点一次「确认删除？」即删除分类「" + _catFilter + "」及其 "
+                          + ContactStore.CategoryMembers(_catFilter).Count
+                          + " 位成员（只删这份名录，游戏关系与好友簿都不动）", StatusWarn);
+                RenderCurrent();
+                return;
+            }
+            if (step == TwoStepConfirm.Step.Expired)
+            {
+                SetStatus("确认已超时，请重新点击「删除分类」", StatusWarn);
+                RenderCurrent();
+                return;
+            }
+            string cat = _catFilter;
+            _delCatConfirm.Disarm();
+            ContactDuty.ToggleCategory(cat, false);
+            _catFilter = "";
+            _pendingStatus = "已删除分类「" + cat + "」";
+            _pendingStatusColor = StatusOk;
+            RenderCurrent();
+        }
+
+        // ── 导入游戏关系（内置分类；墓碑走侧边栏逐个/批量确认）──
+
+        /// <summary>此刻关系层里属于该分类的人（主线程现取游戏数据；判据与行副标题同源：
+        /// `RelationCn` + 负好感即仇）。身份只收精确的（同 `SelectedUnitIds` 铁律）。</summary>
+        private List<KeyValuePair<string, string>> BuildImportCandidates(string cat)
+        {
+            var outp = new List<KeyValuePair<string, string>>();
+            try
+            {
+                var player = g.world.playerUnit;
+                if (player == null) return outp;
+                for (int i = 0; i < _contacts.Count; i++)
+                {
+                    var e = _contacts[i];
+                    if (e == null || e.Unit == null || IsTempOnly(e)) continue;
+                    try
+                    {
+                        var ud = e.Unit.data.unitData;
+                        string relCn = UnitSnapshot.RelationCn(ud.relationData.GetRelation(player).ToString());
+                        int intim = ud.relationData.GetIntim(player);
+                        if (!ContactCategoryCore.CategoriesOf(relCn, intim).Contains(cat)) continue;
+                        outp.Add(new KeyValuePair<string, string>(
+                            e.Name, e.Exact && !string.IsNullOrEmpty(e.UnitId) ? e.UnitId : ""));
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            var cmp = NameComparer();
+            outp.Sort((a, b) => cmp.Compare(a.Key ?? "", b.Key ?? ""));
+            return outp;
+        }
+
+        private void OnImportClick()
+        {
+            string cat = _catFilter;
+            if (cat.Length == 0 || !ContactStore.IsBuiltinCategory(cat)) return;
+            if (_ws == null || !_ws.IsConnected)
+            {
+                SetStatus(BrainLink.SendBlockedNotice(), StatusWarn);
+                return;
+            }
+            var cands = BuildImportCandidates(cat);
+            if (cands.Count == 0)
+            {
+                SetStatus("此刻的游戏关系里没有属于「" + cat + "」的人", StatusDim);
+                return;
+            }
+            _importCands = cands;
+            // 乐观三分（本地镜像判据与 Python 一致）：没操作过的立刻显示进来，
+            // 墓碑人物先按本地镜像开侧边栏；回包 `need_confirm` 是权威名单，会覆盖一次。
+            var names = new List<string>();
+            foreach (var kv in cands) names.Add(kv.Key);
+            var members = new HashSet<string>(ContactStore.CategoryMembers(cat));
+            var removed = new HashSet<string>(ContactStore.CategoryRemoved(cat));
+            var split = ContactCategoryCore.SplitImport(names, members, removed, null);
+            foreach (var n in split.Add)
+            {
+                var kv = cands.Find(x => x.Key == n);
+                ContactStore.LocalAddMember(cat, n, kv.Value);
+            }
+            if (split.NeedConfirm.Count > 0) OpenImportPanel(split.NeedConfirm);
+            SetStatus("正在导入「" + cat + "」：拉入 " + split.Add.Count + " 人"
+                      + (split.NeedConfirm.Count > 0 ? "，" + split.NeedConfirm.Count + " 人待你确认" : ""),
+                      StatusDim);
+            ContactDuty.ImportCategory(cat, cands, null, need =>
+            {
+                if (need == null)
+                {
+                    CloseImportPanel();
+                    _pendingStatus = "导入失败（详见日志）";
+                    _pendingStatusColor = StatusWarn;
+                    RenderCurrent();
+                    return;
+                }
+                if (need.Count > 0) OpenImportPanel(need);
+                else CloseImportPanel();
+                _pendingStatus = "已导入「" + cat + "」"
+                                 + (need.Count > 0 ? "，" + need.Count + " 人曾被你移出，正等确认" : "");
+                _pendingStatusColor = StatusOk;
+                RenderCurrent();
+            });
+        }
+
+        private void OpenImportPanel(List<string> need)
+        {
+            if (_importPanel == null || need == null) return;
+            _importNeed.Clear();
+            foreach (var n in need) if (!string.IsNullOrEmpty(n)) _importNeed.Add(n);
+            _importChecked.Clear();
+            _importPanel.Title.text = "确认拉入「" + _catFilter + "」";
+            _importPanel.Sub.text = "以下人等你亲手移出过名录，勾选才拉回";
+            RebuildImportRows();
+            _importPanel.Panel.SetActive(true);
+        }
+
+        private void RebuildImportRows()
+        {
+            var content = _importPanel != null ? _importPanel.ListContent : null;
+            if (content == null) return;
+            for (int i = content.childCount - 1; i >= 0; i--)
+                UnityEngine.Object.Destroy(content.GetChild(i).gameObject);
+            for (int i = 0; i < _importNeed.Count; i++)
+            {
+                string n = _importNeed[i];
+                Text state;
+                var row = ContactUiBuilder.BuildImportRow(content, "ImpRow_" + i, n, out state);
+                if (row == null) continue;
+                ContactUiBuilder.SetImportRowChecked(row, _importChecked.Contains(n));
+                var rowGo = row;
+                ClickUtils.Attach(rowGo.GetComponent<Button>(), () => ImportToggle(n));
+                var toggle = rowGo.transform.Find("Toggle");
+                if (toggle != null)
+                    ClickUtils.Attach(toggle.GetComponent<Button>(), () => ImportToggle(n));
+                _importRowObjs[n] = rowGo;
+            }
+            UpdateImportConfirmLabel();
+        }
+
+        /// <summary>行对象按名字存引用：勾选后只翻那一行的视觉（与行内复选框同理，
+        /// **可见状态必须跟着点击动**，09-17 的"绿勾永不亮"事故就是漏了这条）。</summary>
+        private readonly Dictionary<string, GameObject> _importRowObjs = new Dictionary<string, GameObject>();
+
+        private void ImportToggle(string n)
+        {
+            if (!_importChecked.Remove(n)) _importChecked.Add(n);
+            GameObject row;
+            if (_importRowObjs.TryGetValue(n, out row))
+                ContactUiBuilder.SetImportRowChecked(row, _importChecked.Contains(n));
+            UpdateImportConfirmLabel();
+        }
+
+        private void ImportSelectAll()
+        {
+            _importChecked.Clear();
+            _importChecked.AddRange(_importNeed);
+            for (int i = 0; i < _importNeed.Count; i++)
+            {
+                GameObject row;
+                if (_importRowObjs.TryGetValue(_importNeed[i], out row))
+                    ContactUiBuilder.SetImportRowChecked(row, true);
+            }
+            UpdateImportConfirmLabel();
+        }
+
+        private void UpdateImportConfirmLabel()
+        {
+            if (_importPanel != null && _importPanel.ConfirmText != null)
+                _importPanel.ConfirmText.text = "确认拉入 " + _importChecked.Count + " 人";
+        }
+
+        private void ImportConfirm()
+        {
+            if (_importChecked.Count == 0)
+            {
+                _pendingStatus = "先勾选要拉回的人（一个都不选就点「取消」）";
+                _pendingStatusColor = StatusWarn;
+                RenderCurrent();
+                return;
+            }
+            string cat = _catFilter;
+            var confirm = new List<string>(_importChecked);
+            CloseImportPanel();
+            // 第二次调用带 confirm：候选必须是**同一批**（Python 只处理 candidates ∩ confirm）
+            ContactDuty.ImportCategory(cat, _importCands, confirm, need =>
+            {
+                _pendingStatus = "已把 " + confirm.Count + " 人拉回「" + cat + "」";
+                _pendingStatusColor = StatusOk;
+                RenderCurrent();
+            });
+            _pendingStatus = "正在拉回 " + confirm.Count + " 人…";
+            _pendingStatusColor = StatusDim;
+            RenderCurrent();
+        }
+
+        private void ImportCancel()
+        {
+            CloseImportPanel();
+            _pendingStatus = "已取消：没勾选的人继续留在名录外";
+            _pendingStatusColor = StatusDim;
+            RenderCurrent();
+        }
+
+        private void CloseImportPanel()
+        {
+            if (_importPanel != null && _importPanel.Panel != null) _importPanel.Panel.SetActive(false);
+            _importNeed.Clear();
+            _importChecked.Clear();
+            _importRowObjs.Clear();
         }
 
         // ------------------------------------------------------------------
@@ -1816,6 +2347,7 @@ namespace AgentLoopBridge
             if (_pick == PickMode.Delete) { ConfirmDelete(); return; }
             if (_pick == PickMode.Kick) { ConfirmKick(); return; }
             if (_pick == PickMode.Invite) { ConfirmInvite(); return; }
+            if (_pick == PickMode.CatAdd) { ConfirmCategoryAdd(); return; }
             ConfirmCreate();
         }
 

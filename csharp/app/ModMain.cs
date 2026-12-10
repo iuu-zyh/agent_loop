@@ -820,7 +820,7 @@ namespace AgentLoopBridge
                 //      "同一连接按序处理 ⇒ 必然读到新名单"不再是唯一防线。
                 try { ContactDuty.ResetForWorld(); }
                 catch (Exception rce) { P("[AgentLoopBridge] 换存档后作废通讯录镜像失败: " + rce.Message); }
-                try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); }
+                try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); ContactDuty.RequestCategories(); }
                 catch (Exception ce) { P("[AgentLoopBridge] 换存档后重拉通讯录失败: " + ce.Message); }
                 // 未读登记同理（10-18）：红点/横幅记的是**上一个世界**的传音，在新档里毫无意义
                 // （内容仍在各 NPC 的账本里，不会丢）；不清就会为新档里不存在的人亮红点。
@@ -952,7 +952,7 @@ namespace AgentLoopBridge
                 //    先到 ⇒ Python 的 world_id 已就位 ⇒ 这次拉取才拿得到真名单。
                 //    （两条世界身份帧"未连接则排队"，而这两条 RPC 未连接时直接失败，故也放在
                 //      FlushPendingWorldFrames 之后，避免抢在身份前面发出去。）
-                try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); }
+                try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); ContactDuty.RequestCategories(); }
                 catch (Exception ce) { P("[AgentLoopBridge] 重连后重拉通讯录失败: " + ce.Message); }
             }
             catch (Exception e)
@@ -1012,7 +1012,7 @@ namespace AgentLoopBridge
                           + (sent ? "已发送" : "未连接 → 已排队") + "（世界重载语义，幂等）world=" + wid);
                         // 补发之后必须**重拉三个名单**：作废期间那几次拉取拿回的是"拒绝回答"
                         // （world_known=false，C# 一个字都没写），此刻镜像还是空的。
-                        try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); }
+                        try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); ContactDuty.RequestCategories(); }
                         catch (Exception ce) { P("[AgentLoopBridge] 补发身份后重拉通讯录失败: " + ce.Message); }
                     }
                     catch (Exception ex)

@@ -42,6 +42,20 @@ namespace AgentLoopBridge
         public string Relation;
     }
 
+    /// <summary>分类名录的一条（`categories.json` 的镜像单元）。**纯托管数据**。
+    /// 成员保 Python 回包顺序（内置在前、自建按创建序；分类内成员按加入序）。</summary>
+    internal sealed class CategoryRec
+    {
+        public string Name;
+        public bool Builtin;
+        public readonly List<string> MemberOrder = new List<string>();
+        /// <summary>成员名 → 精确 unitID（空值 = 没提供，同 contacts.json 的口径）。</summary>
+        public readonly Dictionary<string, string> MemberUnitIds = new Dictionary<string, string>();
+        /// <summary>墓碑：玩家从本分类删过谁。导入时命中它的人**只进侧边栏、不静默回来**。
+        /// 与 Python 的 `removed` 同义（判据核见 `ContactCategoryCore.SplitImport`）。</summary>
+        public readonly HashSet<string> Removed = new HashSet<string>();
+    }
+
     internal static class ContactStore
     {
         private static readonly HashSet<string> _manualNames = new HashSet<string>();
@@ -79,6 +93,10 @@ namespace AgentLoopBridge
         /// 活人永远由关系层现取 —— 断交/改嫁/离场的活人解析得到，就不会借快照复活。
         /// </summary>
         private static readonly Dictionary<string, KnownContact> _known = new Dictionary<string, KnownContact>();
+        // 分类名录镜像（真相在 Python `categories.json`；12-10 分类筛选功能）。
+        // 顺序表 + 索引两份：胶囊要按回包顺序排，查找要 O(1)。
+        private static readonly List<CategoryRec> _categories = new List<CategoryRec>();
+        private static readonly Dictionary<string, CategoryRec> _catIndex = new Dictionary<string, CategoryRec>();
         private static bool _manualLoaded;
         /// <summary>会话索引是否**拉到过**（`list_sessions` 成功回包过）。
         /// 用途同 `_manualLoaded`：区分"还没拉到"与"确实没有"，否则「临时」页在第一次
@@ -87,6 +105,9 @@ namespace AgentLoopBridge
         /// <summary>关系层快照是否**拉到过**（`list_known_contacts` 成功回包过）。
         /// 未拉到就不补"已故"行 —— 否则面板会先少几行、回包后再突然冒出来。</summary>
         private static bool _knownLoaded;
+        /// <summary>分类名录是否**拉到过**（同 `_manualLoaded`：区分"还没拉到"与"确实没有"，
+        /// 未拉到时筛选条只列内置空分类、不说"你建过分类却不见了"）。</summary>
+        private static bool _categoriesLoaded;
         /// <summary>Python 明确说过"未定档"（见 `WorldUnknown` 注释）。</summary>
         private static bool _worldUnknown;
 
@@ -115,9 +136,12 @@ namespace AgentLoopBridge
             _heard.Clear();            // 「说过话」的名字同理：上一档的人绝不能出现在新档的「临时」页
             _hiddenNames.Clear();      // 隐藏名单同理（它只在面板打开时拉，换档不清会残留到新档）
             _known.Clear();            // 关系层快照同理：那是**别的存档**里的人，留着会让新档的名单凭空多出已故行
+            _categories.Clear();       // 分类名录同理：上一个存档建的"仇人名录"绝不能出现在新档的筛选条里
+            _catIndex.Clear();
             _manualLoaded = false;
             _heardLoaded = false;
             _knownLoaded = false;
+            _categoriesLoaded = false;
             _worldUnknown = false;
             Fire();
         }
@@ -446,6 +470,152 @@ namespace AgentLoopBridge
             if (last > 0) return last;                       // 有真实互动证据：绝不让 mtime 掺和
             if (_sessionsLast.TryGetValue(npc, out var m) && m > 0) return m;   // 兜底（仅用于展示/稳定次序）
             return 0;
+        }
+
+        // ------------------------------------------------------------------
+        // 分类名录镜像（真相在 Python `categories.json`；12-10 分类筛选功能）
+        //
+        // 与手动好友同一套铁律：只存名字/unitID/布尔，绝不存 Unity 引用；
+        // 写侧乐观翻转（点击秒变），真相由回包后的 `SetCategories` 整体校准。
+        // ------------------------------------------------------------------
+
+        /// <summary>名录是否拉到过（筛选条据此区分"加载中"与"确实没建过分类"）。</summary>
+        public static bool CategoriesLoaded => _categoriesLoaded;
+
+        /// <summary>分类名（回包顺序：内置在前、自建按创建序）。返回快照新表，调用方可安全遍历。</summary>
+        public static List<string> CategoryNames()
+        {
+            var outp = new List<string>(_categories.Count);
+            for (int i = 0; i < _categories.Count; i++) outp.Add(_categories[i].Name);
+            return outp;
+        }
+
+        public static bool IsBuiltinCategory(string name)
+        {
+            CategoryRec r;
+            return !string.IsNullOrEmpty(name) && _catIndex.TryGetValue(name, out r) && r.Builtin;
+        }
+
+        private static CategoryRec Cat(string name)
+        {
+            CategoryRec r;
+            return (!string.IsNullOrEmpty(name) && _catIndex.TryGetValue(name, out r)) ? r : null;
+        }
+
+        /// <summary>某分类的成员名（加入序快照；分类不存在 → 共享空表）。</summary>
+        public static List<string> CategoryMembers(string name)
+        {
+            var r = Cat(name);
+            return r == null ? new List<string>() : new List<string>(r.MemberOrder);
+        }
+
+        /// <summary>某分类的墓碑名（导入侧边栏的乐观判定输入）。</summary>
+        public static List<string> CategoryRemoved(string name)
+        {
+            var r = Cat(name);
+            return r == null ? new List<string>() : new List<string>(r.Removed);
+        }
+
+        public static bool InCategory(string cat, string npc)
+        {
+            var r = Cat(cat);
+            return r != null && !string.IsNullOrEmpty(npc) && r.MemberUnitIds.ContainsKey(npc);
+        }
+
+        /// <summary>成员的精确 unitID（没有/不是成员 → null）。合成分类行时带身份，
+        /// 死者/失联的人才能照「已故」口径渲染（同 `ManualUnitId` 的两级判据）。</summary>
+        public static string CategoryMemberUnitId(string cat, string npc)
+        {
+            var r = Cat(cat);
+            if (r == null || string.IsNullOrEmpty(npc)) return null;
+            string id;
+            return r.MemberUnitIds.TryGetValue(npc, out id) && !string.IsNullOrEmpty(id) ? id : null;
+        }
+
+        /// <summary>这个人在哪些分类里（行副标题的「· 名录」标注用）。</summary>
+        public static List<string> CategoriesOf(string npc)
+        {
+            var outp = new List<string>();
+            if (string.IsNullOrEmpty(npc)) return outp;
+            for (int i = 0; i < _categories.Count; i++)
+                if (_categories[i].MemberUnitIds.ContainsKey(npc)) outp.Add(_categories[i].Name);
+            return outp;
+        }
+
+        /// <summary>RPC 回包（`list_categories`）：整体替换名录镜像。</summary>
+        public static void SetCategories(IEnumerable<CategoryRec> items)
+        {
+            _categories.Clear();
+            _catIndex.Clear();
+            if (items != null)
+            {
+                foreach (var r in items)
+                {
+                    if (r == null || string.IsNullOrEmpty(r.Name) || _catIndex.ContainsKey(r.Name)) continue;
+                    _categories.Add(r);
+                    _catIndex[r.Name] = r;
+                }
+            }
+            _categoriesLoaded = true;
+            Fire();
+        }
+
+        /// <summary>乐观新建（Python 建成功后由 `SetCategories` 校准；失败会被重拉抹掉）。</summary>
+        public static bool LocalCreateCategory(string name, bool builtin)
+        {
+            if (string.IsNullOrEmpty(name) || _catIndex.ContainsKey(name)) return false;
+            var r = new CategoryRec { Name = name, Builtin = builtin };
+            _categories.Add(r);
+            _catIndex[name] = r;
+            Fire();
+            return true;
+        }
+
+        public static bool LocalDeleteCategory(string name)
+        {
+            var r = Cat(name);
+            if (r == null) return false;
+            _categories.Remove(r);
+            _catIndex.Remove(name);
+            Fire();
+            return true;
+        }
+
+        /// <summary>乐观加人（幂等；任何路径重新加入 = 销墓碑，与 Python 一致）。</summary>
+        public static bool LocalAddMember(string cat, string npc, string unitId = null)
+        {
+            var r = Cat(cat);
+            if (r == null || string.IsNullOrEmpty(npc)) return false;
+            bool changed = false;
+            if (!r.MemberUnitIds.ContainsKey(npc))
+            {
+                r.MemberOrder.Add(npc);
+                r.MemberUnitIds[npc] = unitId ?? "";
+                changed = true;
+            }
+            else if (!string.IsNullOrEmpty(unitId) && r.MemberUnitIds[npc] != unitId)
+            {
+                r.MemberUnitIds[npc] = unitId;   // 补空/纠错，不改变"是不是成员"
+            }
+            if (r.Removed.Remove(npc)) changed = true;
+            if (changed) Fire();
+            return changed;
+        }
+
+        /// <summary>乐观删人（写墓碑 —— 它是导入侧边栏的判据，不是可省的记账）。</summary>
+        public static bool LocalRemoveMember(string cat, string npc)
+        {
+            var r = Cat(cat);
+            if (r == null || string.IsNullOrEmpty(npc)) return false;
+            bool changed = false;
+            if (r.MemberUnitIds.Remove(npc))
+            {
+                r.MemberOrder.Remove(npc);
+                changed = true;
+            }
+            if (r.Removed.Add(npc)) changed = true;
+            if (changed) Fire();
+            return changed;
         }
     }
 }
