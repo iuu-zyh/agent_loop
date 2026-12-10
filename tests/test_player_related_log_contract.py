@@ -160,7 +160,7 @@ def test_recent_with_player_is_independent_segment():
     #   只有"战力 7048→6992"这类数字 ⇒ 会变的部分独立成段，变化的代价降到几十字。
     assert SystemPrompt._CTX_SEGMENTS == (
         "time", "self", "npc_luck", "npc_vital", "player", "player_luck",
-        "player_vital", "where", "recent_with_player", "recent", "action"), (
+        "player_vital", "player_tags", "where", "recent_with_player", "recent", "action"), (
         f"段清单不对：{SystemPrompt._CTX_SEGMENTS}")
     assert SystemPrompt._CTX_SEGMENTS.index("npc_luck") \
         == SystemPrompt._CTX_SEGMENTS.index("self") + 1, "「气运」必须紧跟「自身」之后"
@@ -170,8 +170,10 @@ def test_recent_with_player_is_independent_segment():
         == SystemPrompt._CTX_SEGMENTS.index("player") + 1, "「玩家气运」必须紧跟「玩家」之后"
     assert SystemPrompt._CTX_SEGMENTS.index("player_vital") \
         == SystemPrompt._CTX_SEGMENTS.index("player_luck") + 1, "「玩家状态」必须紧跟「玩家后天气运」"
+    assert SystemPrompt._CTX_SEGMENTS.index("player_tags") \
+        == SystemPrompt._CTX_SEGMENTS.index("player_vital") + 1, "「玩家名录」必须紧跟「玩家状态」"
     assert SystemPrompt._CTX_SEGMENTS.index("where") \
-        == SystemPrompt._CTX_SEGMENTS.index("player_vital") + 1, "「所在」必须紧跟「玩家状态」之后"
+        == SystemPrompt._CTX_SEGMENTS.index("player_tags") + 1, "「所在」必须紧跟「玩家名录」之后"
     assert SystemPrompt._CTX_SEGMENTS.index("recent_with_player") \
         == SystemPrompt._CTX_SEGMENTS.index("where") + 1, "「与玩家相关」必须紧跟「所在」之后"
     assert SystemPrompt._CTX_LABELS["recent_with_player"] == "与玩家相关"

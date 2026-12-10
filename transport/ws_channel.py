@@ -688,6 +688,9 @@ class ChatHub:
         # - contact_service 需有 list_contacts() / add_contact(npc_id) / remove_contact(npc_id) / list_sessions()
         #   / list_hidden() / hide_contact(npc_id, unit_id=None) / unhide_contact(npc_id)
         #   / list_known() / sync_known(items)（关系层快照，见 contacts_store 的 KNOWN_FILE）
+        #   / list_categories() / create_category(name) / delete_category(name)
+        #   / add_category_members(name, items, source) / remove_category_member(name, npc_id)
+        #   / import_category_members(name, candidates, confirm)（分类名录，见 contacts_store 的 CATEGORIES_FILE）
         self._config_service = config_service
         self._prompt_service = prompt_service
         self._contact_service = contact_service
@@ -2261,6 +2264,42 @@ class ChatHub:
             if not npc_id.strip():
                 raise ValueError("unhide_contact 缺少 npc_id")
             return self._contact_service.unhide_contact(npc_id)
+        # ---- 分类名录 RPC（categories.json；内置 + 玩家自建；12-10 功能）----
+        # 读侧与 list_contacts 同规约：未定档 → 空表 + world_known=false（拒绝回答 ≠ 没有）。
+        if method == "list_categories":
+            self._require_contact_service()
+            return {"categories": self._contact_service.list_categories(), **self._world_fields()}
+        if method == "create_category":
+            self._require_contact_service()
+            return self._contact_service.create_category(str(p.get("name", "")))
+        if method == "delete_category":
+            self._require_contact_service()
+            return self._contact_service.delete_category(str(p.get("name", "")))
+        if method == "add_category_members":
+            self._require_contact_service()
+            items = p.get("items")
+            if not isinstance(items, list):
+                raise ValueError("add_category_members 缺少 items 数组")
+            return self._contact_service.add_category_members(
+                str(p.get("name", "")), items, str(p.get("source") or "manual"))
+        if method == "remove_category_member":
+            self._require_contact_service()
+            npc_id = str(p.get("npc_id", ""))
+            if not npc_id.strip():
+                raise ValueError("remove_category_member 缺少 npc_id")
+            return self._contact_service.remove_category_member(str(p.get("name", "")), npc_id)
+        # 导入 = 「游戏关系里属于该分类的人」上行；命中墓碑的不静默拉回，
+        # 列进 need_confirm 交 C# 侧边栏逐个/批量确认（confirm 非空即第二次批准调用）。
+        if method == "import_category_members":
+            self._require_contact_service()
+            cands = p.get("candidates")
+            if not isinstance(cands, list):
+                raise ValueError("import_category_members 缺少 candidates 数组")
+            confirm = p.get("confirm")
+            if confirm is not None and not isinstance(confirm, list):
+                raise ValueError("import_category_members 的 confirm 必须是数组")
+            return self._contact_service.import_category_members(
+                str(p.get("name", "")), cands, confirm)
         # ---- 配置 RPC（路由到 config_service；自身不碰文件、不碰 LlmRouter）----
         if method == "get_config":
             self._require_config_service()

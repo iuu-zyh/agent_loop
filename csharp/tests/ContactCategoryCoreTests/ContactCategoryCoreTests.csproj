@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 通讯录分类判据核（ContactCategoryCore）的单元测试。
+       套路同 ContactTimeCoreTests：被测源码链接进 net8.0 控制台工程。
+
+       ⚠ 诚实边界：只测映射/校验/导入三分的**规则**；
+         游戏关系采集（GetRelation/GetIntim 现取）与 UI 接线由
+         tests/test_contact_categories_ui_contract.py 锁真实源码。 -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>ContactCategoryCoreTests</AssemblyName>
+    <RootNamespace>AgentLoopBridge.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>CS1587</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\contacts\ContactCategoryCore.cs" />
+  </ItemGroup>
+
+</Project>

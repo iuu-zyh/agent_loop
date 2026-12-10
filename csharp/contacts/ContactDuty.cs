@@ -540,5 +540,163 @@ namespace AgentLoopBridge
             }
             catch { }
         }
+
+        // ------------------------------------------------------------------
+        // ⑤ 分类名录（categories.json；12-10 分类筛选功能）
+        //
+        // 与手动好友/隐藏名单同一套规约：读侧 `world_known` 闸 + 跨档判废，
+        // 写侧本地镜像即时翻转、回包后 `RequestCategories` 整体校准
+        // （失败的写入会被这次重拉抹掉，不会假装成功）。
+        // ------------------------------------------------------------------
+
+        /// <summary>拉取分类名录（内置七类 + 玩家自建）。失败静默保持现状。</summary>
+        public static void RequestCategories()
+        {
+            if (_ws == null) return;
+            _ws.SendRequest("list_categories", new JObject(), resp =>
+            {
+                if (resp["ok"]?.Value<bool>() != true) return;
+                if (!WorldKnown(resp)) return;
+                string rw;
+                if (!WorldMatches(resp, out rw)) { NoteStaleReply(); return; }
+                var arr = resp["data"]?["categories"] as JArray;
+                var recs = new List<CategoryRec>();
+                if (arr != null)
+                {
+                    foreach (var t in arr)
+                    {
+                        var name = t?["name"]?.ToString();
+                        if (string.IsNullOrEmpty(name)) continue;
+                        var r = new CategoryRec
+                        {
+                            Name = name,
+                            Builtin = t["builtin"]?.Value<bool>() ?? false,
+                        };
+                        var ms = t["members"] as JArray;
+                        if (ms != null)
+                        {
+                            foreach (var m in ms)
+                            {
+                                string npc = m?["npc_id"]?.ToString();
+                                if (string.IsNullOrEmpty(npc) || r.MemberUnitIds.ContainsKey(npc)) continue;
+                                r.MemberOrder.Add(npc);
+                                r.MemberUnitIds[npc] = m?["unit_id"]?.ToString() ?? "";
+                            }
+                        }
+                        var rm = t["removed"] as JArray;
+                        if (rm != null)
+                        {
+                            foreach (var x in rm)
+                            {
+                                string npc = x?["npc_id"]?.ToString();
+                                if (!string.IsNullOrEmpty(npc)) r.Removed.Add(npc);
+                            }
+                        }
+                        recs.Add(r);
+                    }
+                }
+                ContactStore.SetCategories(recs);
+            }, 8000);
+        }
+
+        /// <summary>建/删分类（乐观翻转 + RPC + 回包校准）。`add=false` 走删除（内置会被 Python 拒）。</summary>
+        public static void ToggleCategory(string name, bool add)
+        {
+            if (_ws == null || string.IsNullOrEmpty(name)) return;
+            if (add) ContactStore.LocalCreateCategory(name, false);
+            else ContactStore.LocalDeleteCategory(name);
+            var req = new JObject { ["name"] = name };
+            _ws.SendRequest(add ? "create_category" : "delete_category", req, resp =>
+            {
+                if (resp["ok"]?.Value<bool>() != true)
+                    ModMain.P("[ContactDuty] 分类" + (add ? "新建" : "删除") + "失败："
+                              + (resp["error"]?.ToString() ?? "?") + "（镜像已按真相校准）");
+                RequestCategories();
+            }, 8000);
+        }
+
+        /// <summary>批量加人（选人模式确认键）。`items` = 名字 → 精确 unitID（可空串）。
+        /// 名字排序后发出（同建群：同一批人无论勾选次序，送给 Python 的都是同一个列表）。</summary>
+        public static void AddCategoryMembers(string cat, List<KeyValuePair<string, string>> items)
+        {
+            if (_ws == null || string.IsNullOrEmpty(cat) || items == null || items.Count == 0) return;
+            items.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+            foreach (var kv in items) ContactStore.LocalAddMember(cat, kv.Key, kv.Value);
+            var arr = new JArray();
+            foreach (var kv in items)
+            {
+                var o = new JObject { ["npc_id"] = kv.Key };
+                if (!string.IsNullOrEmpty(kv.Value)) o["unit_id"] = kv.Value;
+                arr.Add(o);
+            }
+            _ws.SendRequest("add_category_members",
+                new JObject { ["name"] = cat, ["items"] = arr, ["source"] = "manual" }, resp =>
+            {
+                if (resp["ok"]?.Value<bool>() != true)
+                    ModMain.P("[ContactDuty] 分类加人失败：" + (resp["error"]?.ToString() ?? "?"));
+                RequestCategories();
+            }, 8000);
+        }
+
+        /// <summary>删一个成员（写墓碑 —— 导入时他会进侧边栏而不是静默回来）。</summary>
+        public static void RemoveCategoryMember(string cat, string npc)
+        {
+            if (_ws == null || string.IsNullOrEmpty(cat) || string.IsNullOrEmpty(npc)) return;
+            ContactStore.LocalRemoveMember(cat, npc);
+            _ws.SendRequest("remove_category_member",
+                new JObject { ["name"] = cat, ["npc_id"] = npc }, resp =>
+            {
+                if (resp["ok"]?.Value<bool>() != true)
+                    ModMain.P("[ContactDuty] 分类删人失败：" + (resp["error"]?.ToString() ?? "?"));
+                RequestCategories();
+            }, 8000);
+        }
+
+        /// <summary>导入游戏关系（候选由调用方在主线程现取关系层算好）。
+        /// 回包三分：`added` 已静默拉入 → 重拉校准；`need_confirm` 命中墓碑 → 交回调开侧边栏
+        /// （玩家逐个/批量勾选后带 `confirm` 再调一次本方法完成第二批）。失败也要说一声。</summary>
+        public static void ImportCategory(string cat, List<KeyValuePair<string, string>> candidates,
+                                          List<string> confirm, Action<List<string>> onNeedConfirm)
+        {
+            if (_ws == null || string.IsNullOrEmpty(cat)) return;
+            var arr = new JArray();
+            if (candidates != null)
+            {
+                foreach (var kv in candidates)
+                {
+                    var o = new JObject { ["npc_id"] = kv.Key };
+                    if (!string.IsNullOrEmpty(kv.Value)) o["unit_id"] = kv.Value;
+                    arr.Add(o);
+                }
+            }
+            var req = new JObject { ["name"] = cat, ["candidates"] = arr };
+            if (confirm != null && confirm.Count > 0)
+            {
+                var ca = new JArray();
+                foreach (var n in confirm) ca.Add(n);
+                req["confirm"] = ca;
+            }
+            _ws.SendRequest("import_category_members", req, resp =>
+            {
+                if (resp["ok"]?.Value<bool>() != true)
+                {
+                    ModMain.P("[ContactDuty] 分类导入失败：" + (resp["error"]?.ToString() ?? "?"));
+                    if (onNeedConfirm != null) try { onNeedConfirm(null); } catch { }
+                    return;
+                }
+                var d = resp["data"];
+                var added = new List<string>();
+                var aa = d?["added"] as JArray;
+                if (aa != null) foreach (var t in aa) { var s = t?.ToString(); if (!string.IsNullOrEmpty(s)) added.Add(s); }
+                var need = new List<string>();
+                var na = d?["need_confirm"] as JArray;
+                if (na != null) foreach (var t in na) { var s = t?["npc_id"]?.ToString(); if (!string.IsNullOrEmpty(s)) need.Add(s); }
+                ModMain.P("[ContactDuty] 分类导入「" + cat + "」：静默拉入 " + added.Count
+                          + " 人 / 待确认 " + need.Count + " 人 / 跳过 "
+                          + (d?["skipped"]?.Value<int>() ?? 0) + " 人");
+                RequestCategories();   // added 的真相校准（乐观翻转可能与之有差）
+                if (onNeedConfirm != null) try { onNeedConfirm(need); } catch { }
+            }, 8000);
+        }
     }
 }

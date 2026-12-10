@@ -106,9 +106,9 @@ def test_friend_page_shows_dead_but_group_pickers_exclude_them():
     src = _read("UI/ContactPresenter.cs")
     # 好友页的 rows 只滤「临时」，**不许**顺手滤 Dead
     assert "rows = _contacts.FindAll(c => !IsTempOnly(c));" in src
-    # 建群/拉人：选人列表必须排除死者
-    assert re.search(r"if \(_pick == PickMode\.Create \|\| _pick == PickMode\.Invite\)\s*\n\s*rows = rows\.FindAll\(c => c != null && !c\.Dead\);", src), \
-        "建群/拉人选人必须排除已故者（死人不能入群）"
+    # 建群/拉人/分类加人：选人列表必须排除死者（12-10 起 PickMode 多了 CatAdd）
+    assert re.search(r"if \(_pick == PickMode\.Create \|\| _pick == PickMode\.Invite \|\| _pick == PickMode\.CatAdd\)\s*\n\s*rows = rows\.FindAll\(c => c != null && !c\.Dead\);", src), \
+        "建群/拉人/分类加人选人必须排除已故者（死人不能入群/入名录）"
 
 
 def test_dead_rows_sink_to_bottom():
