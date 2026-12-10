@@ -25,3 +25,8 @@
 *.docx  binary
 *.mp4   binary
 *.bytes binary
+
+# 随包提示词：契约要求 LF + 无 BOM（tests/test_prompt_reset.py 钉死，Nuitka/PyInstaller
+# 原样打进 exe）。Windows 工作区若按 autocrlf 转成 CRLF，出厂模板就带着非法行尾进包，
+# 该哨兵永远红 —— 所以这里对 prompts 强制 LF（12-10 在 Windows 开发机上实测撞出）。
+prompts/**  text eol=lf
