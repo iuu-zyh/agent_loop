@@ -128,6 +128,9 @@ class DialogueAgent:
         #   "snapshot" 等 C# 取快照 / "think" 等模型首字 / "stream" 正在吐字。
         # 签名 (phase, entering)：entering=True 表示进入该阶段，False 表示离开。
         self.on_wait_phase: Optional[Callable[[str, bool], Any]] = None
+        # 玩家名录 provider（12-10，装配层挂）：`Callable[[npc_id], List[str]]` ——
+        # 返回"这个 NPC 被玩家列进了哪些通讯录分类"。None = 不注入（测试/无通讯录服务）。
+        self.tags_provider: Optional[Callable[[str], Any]] = None
         # 用量与耗时统计（DSH tokenUsage/sessionStats/contextPressure 对齐）：
         # 一 agent 一实例，随活体创建/销毁；resume 时从账本重建累计（计时归零）。
         self.stats: UsageTracker = stats if stats is not None else UsageTracker(context_window=context_window)
@@ -1076,6 +1079,16 @@ class DialogueAgent:
                         await self._emit_wait_phase("snapshot", False)
                     raw = ctx.get("raw", ctx) if isinstance(ctx, dict) else ctx
                     del ctx
+                    # 玩家名录（12-10 通讯录分类功能）：装配层注入的 provider 读
+                    # categories.json（真相在 Python 侧，不经 C# 回环）。空列表**不写键** ——
+                    # 段差分把"缺席"当"离场"，写过再清空会多一次撤发。
+                    try:
+                        if self.tags_provider and isinstance(raw, dict):
+                            _tags = self.tags_provider(self.id) or []
+                            if _tags:
+                                raw["player_tags"] = list(_tags)
+                    except Exception:
+                        pass
                     self._turn_ctx = raw
                     self._turn_ctx_dirty = False
                 raw = self._turn_ctx

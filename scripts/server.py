@@ -480,6 +480,11 @@ async def _idle():
     _mc, _mi, _spk = (conc.get("max_concurrent_turns"),
                       init.get("min_interval"),
                       room.get("max_speakers_per_round"))
+    contacts = ContactsService(loop.storage_root, require_world=loop.require_world)
+    # 名录 provider 挂到管家（12-10 通讯录分类）：此后每个新建 DialogueAgent 透传，
+    # L1 上下文带上「这个人被玩家列进了哪些分类」。必须在 ChatHub 之前挂 ——
+    # hub 构造本身不建 agent，但挂早挂晚不如挂得明白。
+    loop.contact_tags = contacts.categories_of
     hub = ChatHub(
         loop,
         _ws,
@@ -488,7 +493,7 @@ async def _idle():
         max_speakers_per_round=int(_spk) if _spk is not None else 3,
         config_service=ConfigService(),
         prompt_service=prompt_files,
-        contact_service=ContactsService(loop.storage_root, require_world=loop.require_world),
+        contact_service=contacts,
     )
     # 留引用给 ConfigService 热改 min_initiative_interval（见 ConfigService ④）：
     # WS 通道在 hub 建好之后才 start，故任何 set_config RPC 到达时这里必然已填充。

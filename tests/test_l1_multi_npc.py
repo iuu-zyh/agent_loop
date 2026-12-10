@@ -146,7 +146,7 @@ def test_t1_solo_segment_set_and_where_always_nonempty():
     assert SystemPrompt._CTX_SEGMENTS[0] == "time"
     assert SystemPrompt._CTX_SEGMENTS == (
         "time", "self", "npc_luck", "npc_vital", "player", "player_luck",
-        "player_vital", "where", "recent_with_player", "recent", "action")
+        "player_vital", "player_tags", "where", "recent_with_player", "recent", "action")
     assert SystemPrompt._CTX_LABELS["npc_vital"] == "自身状态"
     assert SystemPrompt._CTX_LABELS["player_vital"] == "玩家状态"
     assert SystemPrompt.ctx_segment_of_label("自身状态") == "npc_vital"

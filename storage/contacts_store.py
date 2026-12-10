@@ -71,6 +71,16 @@ INTERACTIONS_FILE = "interactions.json"
 # 只增不删 —— 解不开的旧条目**没有副作用**：活人永远由关系层现取（解析得到 ⇒ 不补），
 # 快照只在"这个 id 现在解析不到"时才被消费，所以断交/改嫁的活人不会借它复活。
 KNOWN_FILE = "known.json"
+# 玩家分类名录（内置分类 + 自建分类的成员名单）。与 contacts.json 分开的理由同 hidden.json：
+# 那份的读侧契约是"手动好友列表"，而这份记的是**玩家自己组织的名录**（一个 NPC 可属多个分类）。
+CATEGORIES_FILE = "categories.json"
+# 内置分类：名字**就是键**（中文，与 `UnitSnapshot.RelationCn` 的标签同口径）。
+# 「好友」不在其中 —— 它是 contacts.json 的派生过滤，不另存一份名单（两份真相必然漂移）。
+BUILTIN_CATEGORIES = ("道侣", "情人", "亲人", "结义", "师傅", "徒弟", "仇人")
+# 自建分类不许占用这些名字（内置七类 + 筛选条的两个派生项）。
+RESERVED_CATEGORY_NAMES = BUILTIN_CATEGORIES + ("全部", "好友")
+CATEGORY_NAME_MAX = 12  # 胶囊宽度按 ≤12 字排版；再长的名字玩家多半是误填
+
 _SESSIONS_TTL = 5.0  # 会话索引缓存秒数（开面板级频率足够新鲜）
 
 
@@ -283,6 +293,288 @@ class ContactsService:
         data["hidden"] = kept
         self._save_hidden(data)
         return {"unhidden": True, "count": len(kept)}
+
+    # ---------- 分类名录（categories.json；内置分类 + 玩家自建分类） ----------
+    #
+    # 一条成员 = 「玩家把这个人名录进了这个分类」。两条寿命语义分开存：
+    #   · `members` —— 当前名单（真相）；
+    #   · `removed` —— **墓碑**：玩家从该分类删过谁。它存在的唯一理由是把「导入游戏关系」
+    #     变成可逆感知的操作：曾被删的人**绝不静默拉回**，只能进侧边栏由玩家逐个/批量确认
+    #     （12-10 用户拍板）。重新加入（任何路径）即销 tombstone。
+    # 内置分类**读时合成**：盘上没有也要返回空条目 —— 筛选条的七枚胶囊是稳定 UI，
+    # 不该因为"还没人导入过"而缺角；首次真正写入成员/墓碑时才落盘。
+
+    @property
+    def _categories_path(self) -> Path:
+        return self._root / CATEGORIES_FILE
+
+    def _load_categories(self) -> Dict[str, Any]:
+        """读 categories.json → dict；缺文件/坏 JSON/异形 → 空表兜底（fail-closed 读侧）。"""
+        try:
+            raw = self._categories_path.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get("categories"), list):
+                return data
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+        return {"categories": []}
+
+    def _save_categories(self, data: Dict[str, Any]) -> None:
+        """tmp + os.replace 原子写（同 contacts.json）；写失败照抛，RPC 层转 ok:false。"""
+        self._root.mkdir(parents=True, exist_ok=True)
+        tmp = self._categories_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self._categories_path)
+
+    @staticmethod
+    def _norm_cat(rec: Dict[str, Any]) -> Dict[str, Any]:
+        """把盘上的一条分类规整成回包形状（异形字段丢弃，不抛）。"""
+        members = []
+        for m in rec.get("members") or []:
+            if not isinstance(m, dict):
+                continue
+            nid = str(m.get("npc_id") or "").strip()
+            if not nid:
+                continue
+            it = {"npc_id": nid,
+                  "source": str(m.get("source") or "manual"),
+                  "added_at": int(m.get("added_at") or 0)}
+            uid = str(m.get("unit_id") or "").strip()
+            if uid:
+                it["unit_id"] = uid
+            members.append(it)
+        removed = []
+        for r in rec.get("removed") or []:
+            if not isinstance(r, dict):
+                continue
+            nid = str(r.get("npc_id") or "").strip()
+            if nid:
+                removed.append({"npc_id": nid, "removed_at": int(r.get("removed_at") or 0)})
+        name = str(rec.get("name") or "").strip()
+        return {"name": name, "builtin": bool(rec.get("builtin")),
+                "members": members, "removed": removed, "count": len(members)}
+
+    def list_categories(self) -> List[Dict[str, Any]]:
+        """全部分类（内置在前、固定序；自建按创建序）。未定档 → 空表（同 list_contacts 语义）。"""
+        if self._blocked():
+            return []
+        data = self._load_categories()
+        by_name: Dict[str, Dict[str, Any]] = {}
+        order: List[str] = []
+        for rec in data.get("categories", []):
+            if not isinstance(rec, dict):
+                continue
+            norm = self._norm_cat(rec)
+            if not norm["name"]:
+                continue
+            by_name[norm["name"]] = norm
+            order.append(norm["name"])
+        out: List[Dict[str, Any]] = []
+        for b in BUILTIN_CATEGORIES:
+            out.append(by_name.get(b) or {"name": b, "builtin": True,
+                                          "members": [], "removed": [], "count": 0})
+        for n in order:
+            if n not in BUILTIN_CATEGORIES:
+                out.append(by_name[n])
+        return out
+
+    def create_category(self, name: str) -> Dict[str, Any]:
+        """新建自建分类（名字撞内置/保留词/已有 → 报错；RPC 层转 ok:false 给玩家看原因）。"""
+        nm = _clean_category_name(name)
+        self._guard_write("新建分类")
+        data = self._load_categories()
+        cats = data.get("categories", [])
+        for rec in cats:
+            if isinstance(rec, dict) and str(rec.get("name") or "").strip() == nm:
+                raise ValueError(f"分类「{nm}」已存在")
+        cats.append({"name": nm, "builtin": False, "created_at": int(time.time()),
+                     "members": [], "removed": []})
+        data["categories"] = cats
+        self._save_categories(data)
+        return {"created": True, "name": nm}
+
+    def delete_category(self, name: str) -> Dict[str, Any]:
+        """删除自建分类（内置拒绝；不存在幂等成功返回 deleted:false）。成员随分类一起消失。"""
+        nm = str(name or "").strip()
+        if not nm:
+            raise ValueError("分类名不能为空")
+        if nm in BUILTIN_CATEGORIES:
+            raise ValueError(f"「{nm}」是内置分类，不能删除（可清空成员）")
+        self._guard_write("删除分类")
+        data = self._load_categories()
+        cats = data.get("categories", [])
+        kept = [c for c in cats if not (isinstance(c, dict) and str(c.get("name") or "").strip() == nm)]
+        if len(kept) == len(cats):
+            return {"deleted": False, "name": nm}
+        data["categories"] = kept
+        self._save_categories(data)
+        return {"deleted": True, "name": nm}
+
+    def _ensure_category(self, data: Dict[str, Any], name: str) -> Dict[str, Any]:
+        """取（或为内置分类补建）一条分类记录，**返回盘上原形**（调用方负责 _save_categories）。
+        自建分类不存在 → 报错：写进一个不存在的分类是调用方的 bug（多半是分类刚被删了）。"""
+        cats = data.setdefault("categories", [])
+        for rec in cats:
+            if isinstance(rec, dict) and str(rec.get("name") or "").strip() == name:
+                return rec
+        if name not in BUILTIN_CATEGORIES:
+            raise ValueError(f"分类「{name}」不存在")
+        rec = {"name": name, "builtin": True, "created_at": int(time.time()),
+               "members": [], "removed": []}
+        cats.append(rec)
+        return rec
+
+    def add_category_members(self, name: str, items: Any,
+                             source: str = "manual") -> Dict[str, Any]:
+        """批量加成员（幂等 upsert）。`items` = [{npc_id, unit_id?}]。
+        重新加入 = 销墓碑（玩家显式要他回来，与导入的"墓碑须经确认"是两条路）。"""
+        nm = str(name or "").strip()
+        if not nm:
+            raise ValueError("分类名不能为空")
+        if not isinstance(items, list):
+            raise ValueError("items 必须是数组")
+        self._guard_write("分类加人")
+        src = source if source in ("manual", "import") else "manual"
+        data = self._load_categories()
+        cat = self._ensure_category(data, nm)
+        members = cat.setdefault("members", [])
+        by_id = {str(m.get("npc_id") or ""): m for m in members if isinstance(m, dict)}
+        now = int(time.time())
+        added = 0
+        for it in items:
+            if isinstance(it, str):
+                it = {"npc_id": it}          # 容错：纯名字数组也是合理调用
+            if not isinstance(it, dict):
+                raise ValueError("items 元素必须是对象或名字")
+            nid = _clean(it.get("npc_id"))
+            uid = _clean_unit_id(it.get("unit_id"))
+            m = by_id.get(nid)
+            if m is not None:
+                if uid and m.get("unit_id") != uid:
+                    m["unit_id"] = uid       # 补空/纠错，同 add_contact 口径
+                continue
+            rec = {"npc_id": nid, "source": src, "added_at": now}
+            if uid:
+                rec["unit_id"] = uid
+            members.append(rec)
+            by_id[nid] = rec
+            added += 1
+        removed = [r for r in cat.get("removed", [])
+                   if not (isinstance(r, dict) and str(r.get("npc_id") or "") in
+                           {str(x.get("npc_id") or "") for x in members if isinstance(x, dict)})]
+        cat["removed"] = removed
+        self._save_categories(data)
+        return {"added": added, "count": len(members)}
+
+    def remove_category_member(self, name: str, npc_id: str) -> Dict[str, Any]:
+        """移除一个成员（幂等）并**写墓碑**——它是「导入游戏关系」侧边栏判定的依据。"""
+        nm = str(name or "").strip()
+        if not nm:
+            raise ValueError("分类名不能为空")
+        nid = _clean(npc_id)
+        self._guard_write("分类删人")
+        data = self._load_categories()
+        cat = self._ensure_category(data, nm)
+        members = cat.get("members", [])
+        kept = [m for m in members if isinstance(m, dict) and str(m.get("npc_id") or "") != nid]
+        removed = cat.setdefault("removed", [])
+        had = len(kept) != len(members)
+        already = any(isinstance(r, dict) and str(r.get("npc_id") or "") == nid for r in removed)
+        if not had and already:
+            return {"removed": False, "count": len(members)}
+        if had:
+            cat["members"] = kept
+        if not already:
+            removed.append({"npc_id": nid, "removed_at": int(time.time())})
+        self._save_categories(data)
+        return {"removed": had, "count": len(kept)}
+
+    def import_category_members(self, name: str, candidates: Any,
+                                confirm: Any = None) -> Dict[str, Any]:
+        """把「此刻游戏关系里属于该分类的人」并进分类（C# 现取关系层后上行）。
+
+        三分（判据核在 C# `ContactCategoryCore` 的镜像说明，这里落盘）：
+          · 从未被操作过（既不是成员也无墓碑）→ **静默拉入**（source=import）；
+          · 已是成员 → 跳过（补空 unit_id 照做）；
+          · 有墓碑（玩家删过）→ **不静默复活**：本轮列入 `need_confirm`；
+            `confirm` 里点名的才拉入并销墓碑（侧边栏第二次调用的载荷）。
+        """
+        nm = str(name or "").strip()
+        if not nm:
+            raise ValueError("分类名不能为空")
+        if not isinstance(candidates, list):
+            raise ValueError("candidates 必须是数组")
+        confirm_set = {str(x).strip() for x in (confirm or []) if str(x).strip()}
+        self._guard_write("导入分类")
+        data = self._load_categories()
+        cat = self._ensure_category(data, nm)
+        members = cat.setdefault("members", [])
+        by_id = {str(m.get("npc_id") or ""): m for m in members if isinstance(m, dict)}
+        tomb = {str(r.get("npc_id") or ""): r for r in cat.get("removed", [])
+                if isinstance(r, dict)}
+        now = int(time.time())
+        added: List[str] = []
+        need_confirm: List[Dict[str, Any]] = []
+        skipped = 0
+        for it in candidates:
+            if isinstance(it, str):
+                it = {"npc_id": it}
+            if not isinstance(it, dict):
+                continue
+            nid = str(it.get("npc_id") or "").strip()
+            if not nid or len(nid) > 64:
+                continue
+            uid = None
+            try:
+                uid = _clean_unit_id(it.get("unit_id"))
+            except ValueError:
+                continue
+            if nid in by_id:
+                if uid and by_id[nid].get("unit_id") != uid:
+                    by_id[nid]["unit_id"] = uid
+                skipped += 1
+                continue
+            if nid in tomb:
+                if nid in confirm_set:
+                    tomb.pop(nid)
+                    rec = {"npc_id": nid, "source": "import", "added_at": now}
+                    if uid:
+                        rec["unit_id"] = uid
+                    members.append(rec)
+                    by_id[nid] = rec
+                    added.append(nid)
+                else:
+                    entry = {"npc_id": nid}
+                    if uid:
+                        entry["unit_id"] = uid
+                    need_confirm.append(entry)
+                continue
+            rec = {"npc_id": nid, "source": "import", "added_at": now}
+            if uid:
+                rec["unit_id"] = uid
+            members.append(rec)
+            by_id[nid] = rec
+            added.append(nid)
+        cat["removed"] = list(tomb.values())
+        # 只在真的拉入了人时写盘（纯"已是成员"的导入一个字节都不动；
+        # 罕见的 unit_id 补空随下一次写盘自然带上 —— 不值得为它单独 dirty 追踪）。
+        if added:
+            self._save_categories(data)
+        return {"added": added, "need_confirm": need_confirm, "skipped": skipped,
+                "count": len(members), "changed": bool(added)}
+
+    def categories_of(self, npc_id: str) -> List[str]:
+        """这个人被玩家列进了哪些分类（AI 上下文注入用；未定档 → 空表）。"""
+        nid = str(npc_id or "").strip()
+        if not nid:
+            return []
+        out: List[str] = []
+        for cat in self.list_categories():
+            if any(m["npc_id"] == nid for m in cat["members"]):
+                out.append(cat["name"])
+        return out
 
     # ---------- 关系层快照（known.json；死者不消失的**唯一**依据） ----------
     #
@@ -612,6 +904,22 @@ def _clean(npc_id: str) -> str:
     if len(npc_id) > 64:
         raise ValueError("npc_id 过长")
     return npc_id
+
+
+def _clean_category_name(name: object) -> str:
+    """分类名清洗：去空白、非空、≤12 字、不占保留名。
+
+    保留名 = 内置七类 + 「全部」「好友」两个派生筛选项。撞名不报错会让筛选条出现
+    两枚同字胶囊，而点击落到哪一枚取决于渲染顺序 —— 静默的歧义比拒绝更糟。
+    """
+    nm = str(name or "").strip()
+    if not nm:
+        raise ValueError("分类名不能为空")
+    if len(nm) > CATEGORY_NAME_MAX:
+        raise ValueError(f"分类名过长（≤{CATEGORY_NAME_MAX} 字）")
+    if nm in RESERVED_CATEGORY_NAMES:
+        raise ValueError(f"「{nm}」是保留名，换一个吧")
+    return nm
 
 
 def _clean_unit_id(unit_id: object) -> Optional[str]:
