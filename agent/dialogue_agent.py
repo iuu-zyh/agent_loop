@@ -131,6 +131,9 @@ class DialogueAgent:
         # 玩家名录 provider（12-10，装配层挂）：`Callable[[npc_id], List[str]]` ——
         # 返回"这个 NPC 被玩家列进了哪些通讯录分类"。None = 不注入（测试/无通讯录服务）。
         self.tags_provider: Optional[Callable[[str], Any]] = None
+        # 模组情报 provider（12-11，装配层挂）：`Callable[[], str]` → ≤300 字世界陈述。
+        # 空串 = 不写键（与 player_tags 同规：差分把缺席当离场）。
+        self.mod_intel_provider: Optional[Callable[[], Any]] = None
         # 用量与耗时统计（DSH tokenUsage/sessionStats/contextPressure 对齐）：
         # 一 agent 一实例，随活体创建/销毁；resume 时从账本重建累计（计时归零）。
         self.stats: UsageTracker = stats if stats is not None else UsageTracker(context_window=context_window)
@@ -1087,6 +1090,15 @@ class DialogueAgent:
                             _tags = self.tags_provider(self.id) or []
                             if _tags:
                                 raw["player_tags"] = list(_tags)
+                    except Exception:
+                        pass
+                    # 模组志（12-11）：世界级身份事实，与说话人无关 → 全体 NPC 同一段文本，
+                    # 天然稳定走缓存；开关关闭/未扫描 → 空串不写键。
+                    try:
+                        if self.mod_intel_provider and isinstance(raw, dict):
+                            _mi = str(self.mod_intel_provider() or "")
+                            if _mi:
+                                raw["mod_intel"] = _mi
                     except Exception:
                         pass
                     self._turn_ctx = raw

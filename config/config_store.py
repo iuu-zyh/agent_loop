@@ -59,7 +59,8 @@ UI_WHITELIST: Dict[str, tuple] = {
     # busy_hint_after：忙标「慢」提示阈值（秒，见 config_loader 的 ui 块注释）。
     # 进白名单 = 能被 get_config 带出去给 C# 用（C# 是**消费方**：文案与秒数都在它那边拼）。
     # 面板里暂时没有这一行（加行要重打 AB），但手编 config.json 的值照常生效。
-    "ui": ("show_advanced", "portraits_enabled", "busy_hint_after"),
+    # read_other_mods = 模组情报总开关（12-11 功能）：C# 扫描器与 Python 注入/工具都读它。
+    "ui": ("show_advanced", "portraits_enabled", "busy_hint_after", "read_other_mods"),
     # 自我人设（玩家自述，注入 system 的一段）。空串是**合法值**（= 不注入），照原样写回
     # —— 与 llm.headers 的"空 = 删键"刻意相反：这里的空是玩家明确说"我不要这一段"，
     # 而删键会让他在 config.json 里看不出自己设过什么。
@@ -77,7 +78,7 @@ _INT_KEYS = {"port", "ctx_window", "daily_chance", "npc_cooldown_days", "npc_coo
 _FLOAT_KEYS = {"request_timeout", "min_interval", "retain_ratio", "threshold_ratio",
                "timeout", "idle_timeout", "timeout_nonstream", "total_budget",
                "busy_hint_after"}
-_BOOL_KEYS = {"low_intim_halve", "show_advanced", "enabled", "portraits_enabled"}
+_BOOL_KEYS = {"low_intim_halve", "show_advanced", "enabled", "portraits_enabled", "read_other_mods"}
 
 # llm.headers 的量纲上限：不是安全边界，是"别让一次手滑把 config.json 写成一个巨型字典"。
 # 20 条×200 字对真实网关（通常 1~3 条）绰绰有余。

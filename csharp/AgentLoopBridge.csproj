@@ -176,6 +176,7 @@
          过去它们散在 npc\NpcInitiativeMonitor.cs（1702 行，混了业务/诊断/日历五件事）、
          app\ModMain.cs 的一个 lambda 里，同一个"忙"字出现三份互不相同的口径。 -->
     <Compile Include="state\*.cs" />
+    <Compile Include="intel\*.cs" />
     <!-- diag\team：组队的**调试面**（现只剩 TeamMultiProbe 一个真机探针）。
          与 tools\ 下的产品代码分开放：产品代码**不引用**这里
          ⇒ 这里可以整体不编译而不影响组队功能。

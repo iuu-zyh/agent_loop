@@ -97,6 +97,9 @@ class AgentLoop:
         # 玩家名录 provider（12-10 通讯录分类）：`Callable[[npc_id], List[str]]`，装配层
         # 在 ContactsService 建好后挂上（`server.py`）。None = 不注入，行为与改动前一致。
         self.contact_tags = None
+        # 模组情报 provider（12-11）：`Callable[[], str]` → L1「模组志」段正文。
+        # 与 contact_tags 同一套装配哲学：None = 不注入；开关关 → provider 返回空串。
+        self.mod_intel = None
         # llm 单口 LlmClient：未显式注入则走 factory（env→OpenAI，否则 Echo 兜底）
         from .llm.factory import create_llm_client
 
@@ -183,6 +186,7 @@ class AgentLoop:
             log.warning("agent %s 接管家失败（捎话将不可用）", npc_id)
         # 名录 provider 逐 agent 透传（管家是唯一知道装配时机的人，见 __init__ 注释）。
         agent.tags_provider = self.contact_tags
+        agent.mod_intel_provider = self.mod_intel
         self.store[npc_id] = agent
         # 出处登记：记下"这个账本是在哪个存档命名空间里读/建出来的"（`flush_all` 按它对账）。
         # 冻结舱复活（上面的提前 return）不改它 —— 同一个对象，出处本来就该是原来那个。

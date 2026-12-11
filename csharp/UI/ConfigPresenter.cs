@@ -106,6 +106,12 @@ namespace AgentLoopBridge
             _refs = refs;
             _ws = ws;
             if (_refs?.Window != null) _refs.Window.gameObject.SetActive(false);
+            // 设置窗整体放大（12-11 用户授权，同通讯录 500×800 的手法）：
+            // BG 居中定尺寸锚，拉伸锚子节点自动跟随；预制件行是绝对定位不受影响。
+            if (_refs?.Window != null) _refs.Window.sizeDelta = new Vector2(1080f, 780f);
+            // 模组情报侧边栏（12-11）：BG 内运行时覆盖层 + 标题栏开合钮，幂等；
+            // 装配失败只让该功能不可达，不拖垮配置面板其余部分。
+            if (_refs?.Window != null) ModIntelPanel.Ensure(_refs.Window, ws);
 
             ClickUtils.Attach(GetButton(_refs?.CloseButton), Hide);
             ClickUtils.Attach(GetButton(_refs?.TabLlmButton), () => SwitchTab(true));

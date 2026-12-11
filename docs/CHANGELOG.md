@@ -1,5 +1,15 @@
 # 开发日志
 
+## 2026-12-11 · 模组情报：AI 感知其他模组（开关/确认/进度/侧栏）
+
+- 为什么：本 MOD 带 AI 而其他 MOD 没有——玩家希望 AI 认识"外来造物"（其他模组加的角色/系统），人物更具体。用户拍板：设置里加开关（默认关），打开时提醒 token 消耗，读取时给进度条，读完给可收缩侧栏列表、点击看详情。
+- 设计（token 预算纪律）：只注入**身份性事实**——L1 新差分段「模组志」（≤300 字、世界级、极少变 → 稳定走服务商前缀缓存，实测增幅约 3~8%）；细节走只读工具 `query_mod_intel`（关闭时 executor 返回明确 error，**不摘工具表**——摘表废前缀缓存，是架构刻意不做的事）。
+- Python：`storage/mod_intel_store.py`（mod_intel.json 全局落盘：≤40 条、desc≤300、原子写、坏文件空表）；`tools/mod_intel_tools.py`（ToolSpec READONLY + 本地 executor，注册表自动接好 schema/忙碌闸/群聊闸/渲染）；ws_channel 两 RPC（save/list_mod_intel）+ set_config 后同步 enabled；config 白名单加 `ui.read_other_mods`（漏白名单会整页 fail-closed）。
+- C#：`intel/ModIntelScanner.cs`（g.mod.modLoadData 原生模组 + MelonLoader/Mods 插件枚举，不碰加密 cache、不做跨模组反射）；`UI/ModIntelPanel.cs`（设置面板 BG 内运行时侧栏：开关→确认卡→fillAmount 进度条→列表/详情；零预制件改动、零 ScrollRect——12-10 定案）。
+- 验证到哪：Python 新增 10 项（store 5 + 契约 5）全绿；C# 37 工程全绿；编译 0 警 0 错；已成对部署（DLL `c76eff9d…` / 新 exe）。
+- 没验证的：**未实机**——侧栏版式、扫描枚举在真机 g.mod 上的返回、确认卡交互、模组志段在 agent_loop.log 的实际出现，都要重启游戏验证。
+
+
 ## 2026-12-11 · 通讯录分类实机三轮修复（滚动容器定案 / 胶囊池 / Lover=道侣）
 
 - 为什么：首版实机三轮反馈——胶囊不显示、显示后叠影、"道侣"分类导入报无人（用户亲族树里四位 Lover 关系明明标在道侣框下）。

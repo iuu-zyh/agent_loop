@@ -659,6 +659,7 @@ class ChatHub:
         config_service: Any = None,
         prompt_service: Any = None,
         contact_service: Any = None,
+        mod_intel_service: Any = None,
     ):
         self.loop = loop
         self.ws = ws
@@ -694,6 +695,7 @@ class ChatHub:
         self._config_service = config_service
         self._prompt_service = prompt_service
         self._contact_service = contact_service
+        self._mod_intel_service = mod_intel_service
         # 存档世代号（10-18）：每次**真实**切换命名空间（含"作废回未定档"）+1，随每个档级回包
         # 回传 → C# 据此判废**跨档回包**（发出时还在上一个存档、回来时已经换档）。
         # 为什么需要它：回包过去不带任何身份，"旧档的名单"与"新档的名单"是两个**无法区分**的
@@ -2300,6 +2302,24 @@ class ChatHub:
                 raise ValueError("import_category_members 的 confirm 必须是数组")
             return self._contact_service.import_category_members(
                 str(p.get("name", "")), cands, confirm)
+        # ---- 模组情报 RPC（mod_intel.json；12-11 功能，C# 扫描器上行 + 面板回读）----
+        if method == "save_mod_intel":
+            self._require_mod_intel()
+            items = p.get("items")
+            if not isinstance(items, list):
+                raise ValueError("save_mod_intel 缺少 items 数组")
+            out = self._mod_intel_service.save_mods(items)
+            self._sync_mod_intel_enabled()
+            return out
+        if method == "list_mod_intel":
+            self._require_mod_intel()
+            return {"mods": self._mod_intel_service.list_mods()}
+        if method == "set_mod_visibility":
+            self._require_mod_intel()
+            name = str(p.get("name", "")).strip()
+            if not name:
+                raise ValueError("set_mod_visibility 缺少 name")
+            return self._mod_intel_service.set_visibility(name, str(p.get("level") or ""))
         # ---- 配置 RPC（路由到 config_service；自身不碰文件、不碰 LlmRouter）----
         if method == "get_config":
             self._require_config_service()
@@ -2307,7 +2327,12 @@ class ChatHub:
         if method == "set_config":
             self._require_config_service()
             payload = p.get("config") if isinstance(p.get("config"), dict) else p
-            return self._config_service.set_config(payload)
+            out = self._config_service.set_config(payload)
+            # 开关同步（12-11）：`ui.read_other_mods` 决定 L1 段与查询工具是否放行。
+            # 在这里同步而不是让消费方各自读 config：注入 provider 与工具闭包拿的是
+            # service 的 enabled，单一同步点 = 单一真相。
+            self._sync_mod_intel_enabled()
+            return out
         if method == "test_llm":
             # 「测试连接」：拿表单当前值真调一次模型。**必须 await** —— probe 是协程，
             # 漏了 await 会把 coroutine 对象当结果原样序列化回 C#（那边只会看到一个空对象）。
@@ -2419,6 +2444,22 @@ class ChatHub:
     def _require_contact_service(self):
         if self._contact_service is None:
             raise ValueError("通讯录服务未注入（装配层未提供 contact_service）")
+
+    def _require_mod_intel(self):
+        if self._mod_intel_service is None:
+            raise ValueError("模组情报服务未注入（装配层未提供 mod_intel_service）")
+
+    def _sync_mod_intel_enabled(self) -> None:
+        """把 config `ui.read_other_mods` 同步进 ModIntelService（开关唯一同步点）。
+        任何一环缺失都静默跳过：模组情报是可选装配，不该拖垮 set_config 主流程。"""
+        if self._mod_intel_service is None or self._config_service is None:
+            return
+        try:
+            cfg = self._config_service.get_config() or {}
+            ui = cfg.get("ui") or {}
+            self._mod_intel_service.set_enabled(bool(ui.get("read_other_mods")))
+        except Exception:
+            pass
 
     # ---------- 存档命名空间（通讯录/对话历史/最近索引按存档隔离）----------
 

@@ -67,6 +67,8 @@ from agent_loop.config import config_store
 from agent_loop import log_setup
 from agent_loop.prompts import prompt_files  # noqa: E402
 from agent_loop.storage.contacts_store import ContactsService  # noqa: E402
+from agent_loop.storage.mod_intel_store import ModIntelService  # noqa: E402
+from agent_loop.tools.mod_intel_tools import register_mod_intel_tool  # noqa: E402
 from agent_loop.agent_loop import AgentLoop  # noqa: E402
 from agent_loop.transport.bridge import WsGameBridge, RoutingGameBridge  # noqa: E402
 from agent_loop.transport.ws_channel import WsServer, ChatHub  # noqa: E402
@@ -485,6 +487,15 @@ async def _idle():
     # L1 上下文带上「这个人被玩家列进了哪些分类」。必须在 ChatHub 之前挂 ——
     # hub 构造本身不建 agent，但挂早挂晚不如挂得明白。
     loop.contact_tags = contacts.categories_of
+    # 模组情报（12-11）：全局存储（装了哪些模组是机器级事实，不随存档变）。
+    # provider 只在**开关开**时给正文——关着的时候连读盘都省了；工具与段共用同一闸。
+    mod_intel = ModIntelService(loop.storage_root)
+
+    # 开关闸读 service.enabled 而不是 CFG：CFG 是启动快照（load_config 返回 deepcopy，
+    # 不热更），而 ChatHub 在 set_config/save_mod_intel 后会 `set_enabled` 同步过来
+    # —— 单一同步点，面板改完开关下一个回合即生效，不必重启。
+    loop.mod_intel = mod_intel.summary_text
+    register_mod_intel_tool(mod_intel, lambda: mod_intel.enabled)
     hub = ChatHub(
         loop,
         _ws,
@@ -494,6 +505,7 @@ async def _idle():
         config_service=ConfigService(),
         prompt_service=prompt_files,
         contact_service=contacts,
+        mod_intel_service=mod_intel,
     )
     # 留引用给 ConfigService 热改 min_initiative_interval（见 ConfigService ④）：
     # WS 通道在 hub 建好之后才 start，故任何 set_config RPC 到达时这里必然已填充。

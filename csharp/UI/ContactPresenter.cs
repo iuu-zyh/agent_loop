@@ -282,11 +282,39 @@ namespace AgentLoopBridge
                     ClickUtils.Attach(GetButton(_importPanel.CancelButton), ImportCancel);
                 }
                 if (_catDrop == null) _catDrop = ContactUiBuilder.BuildCatDropdown(bg);
+                EnsureConfigButton(bg);
             }
             catch (System.Exception e)
             {
                 ModMain.P("[ContactPresenter] EnsureCategoryUi: " + e);
             }
+        }
+
+        /// <summary>标题栏左上角的「设」钮（12-11 用户要的快速入口）：克隆右上 🔍 钮，
+        /// 点击走对话窗同款入口 `ConfigPanelOpener.Toggle`。幂等；克隆源缺失就整个不出现
+        /// （少一个便捷入口，不影响主流程）。</summary>
+        private void EnsureConfigButton(Transform bg)
+        {
+            var old = bg.Find("CfgBtn");
+            if (old != null) return;
+            // 素白小胶囊 + 灰字，与右上 🔍/✕ 的圆钮同一色系但形状区分（胶囊=入口，圆=操作）。
+            var rt = UiKit.MakeImage("CfgBtn", bg,
+                ChatUiBuilder.MakeSlicedSprite(Color.white, 10, 4), Color.white, Image.Type.Sliced);
+            rt.anchorMin = new Vector2(0f, 1f); rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(58f, 28f);
+            rt.anchoredPosition = new Vector2(10f, -14f);
+            var btn = rt.gameObject.AddComponent<Button>();
+            btn.targetGraphic = rt.GetComponent<Image>();
+            var txt = UiKit.MakeText("Label", rt, "设置", 13f,
+                new Color(0.447f, 0.478f, 0.514f, 1f), TextAnchor.MiddleCenter);
+            UiKit.Stretch(UiRects.SelfOf(txt), 2f, 0f, 2f, 0f);
+            ClickUtils.Attach(btn, delegate
+            {
+                // 配置窗层级(3100)高于本面板(3050)，直接叠开；本面板留在后面，
+                // 关掉配置就回到通讯录——与对话窗「设置」按钮同语义。
+                AbConfigPanel.HandleToggle(null);
+            });
         }
 
         /// <summary>

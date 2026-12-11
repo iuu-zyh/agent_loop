@@ -443,13 +443,15 @@ class SystemPrompt:
     #   · 同席（`other:*`）**不放气运** —— 那属"查过资料库"、不是"抬眼能看到的"；
     #     分界见 `GameContext.BuildOthers` 的契约，模型要细节自己调 inspect_unit。
     _CTX_SEGMENTS = ("time", "self", "npc_luck", "npc_vital", "player", "player_luck",
-                     "player_vital", "player_tags", "where", "recent_with_player", "recent", "action")
+                     "player_vital", "player_tags", "mod_intel", "where",
+                     "recent_with_player", "recent", "action")
     _CTX_LABELS = {"time": "当前时间", "self": "自身", "npc_luck": "后天气运",
                    "npc_vital": "自身状态",
                    "player": "玩家",
                    "player_luck": "玩家后天气运",
                    "player_vital": "玩家状态",
                    "player_tags": "玩家名录",
+                   "mod_intel": "模组志",
                    "where": "所在",
                    "recent_with_player": "与玩家相关",
                    "recent": "近况", "action": "行动口径"}
@@ -462,7 +464,7 @@ class SystemPrompt:
     # 消息真正发给模型的顺序由 agent 的循环决定，这里只为 assemble 的确定性。
     _CTX_ORDERS = {"time": 100, "self": 101, "npc_luck": 102, "npc_vital": 1025,
                    "player": 103, "player_luck": 104, "player_vital": 1045,
-                   "player_tags": 1046, "where": 105,
+                   "player_tags": 1046, "mod_intel": 1047, "where": 105,
                    "recent_with_player": 106, "recent": 199, "action": 200}
     CTX_OTHER_ORDER_BASE = 150
 
@@ -1020,6 +1022,12 @@ class SystemPrompt:
         player_tags_text = ("在玩家亲手记下的名录里，你被列于：" + "、".join(_tag_names) + "。"
                             if _tag_names else "")
 
+        # —— 模组志段（12-11 模组情报功能）——
+        # `raw["mod_intel"]` 由装配层 provider 写入（真相在 mod_intel.json，玩家开关放行）。
+        # 世界级身份事实：所有 NPC 同一段、极少变化 → 差分天然只发一次，缓存友好。
+        _mi_raw = raw.get("mod_intel")
+        mod_intel_text = str(_mi_raw or "").strip()[:300]
+
         # —— 后天气运两段（09-26 用户拍板；**恒非空**，见 `_luck_added_segment_text` 的 ★）——
         # 自身：`raw.luck.added`；玩家：`raw.relations.player.luck.added`（09-26 新补的键 ——
         # 数据本就在 C# 的 psnap 里，过去只挑了 realm/sect/sex/mood 就把它丢了）。
@@ -1164,7 +1172,8 @@ class SystemPrompt:
             # 玩家状态（魅力/声名/心境）：玩家侧**没有** power/health/talent 键（见 `_vital_parts`）。
             "player_vital": player_vital_text,
             # 玩家名录（分类筛选的 AI 感知侧）：空 = 不在任何名录，整段不发（见上方注释）。
-            "player_tags": player_tags_text,
+            "player_tags": player_tags_text,            # 模组志：空 = 玩家未开启或未扫描（见上方注释）。
+            "mod_intel": mod_intel_text,
             # 「所在」：**位置与在场者名单唯一的出口**（自身/玩家/同席三段都不再写位置）——
             # 那些内容最易变，单独成段才能把每次变化的代价压到几十字。
             # **恒非空**：它同时接管了原「在场」段的撤回语义（见其 docstring 的 ★）。
