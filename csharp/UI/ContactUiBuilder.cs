@@ -418,6 +418,13 @@ namespace AgentLoopBridge
         // ==================================================================
         // 分类筛选条（12-10 功能）—— 全部运行时新建，与「临时」Tab/行内 ✕ 同一条路线：
         // 旧 `.ab` 预制件不动、不重打包；AB 版与代码构建版共用同一套几何，不会漂成两套版式。
+        //
+        // ★★ 为什么全部**手动定位**、不用 ScrollRect/RectMask2D/布局组 ★★
+        // 实机两轮定论（12-10）：运行时新建的 ScrollRect+RectMask2D 链在本游戏的 UI 体系下
+        // 子节点**全部不渲染**——诊断显示布局算得出（content 宽 539、vp 348×26、sprite 有、
+        // activeInHierarchy=True），但一个像素都不出现；而**绕过该链、手动锚定+定尺寸**的
+        // 对照胶囊当场可见（与行内 ✕ 同一条已验证路线）。所以这里没有横向滚动：
+        // 内置九枚 + ＋新建/更多▾ 按紧凑宽度排满一行，自建分类收进「更多▾」下拉卡。
         // ==================================================================
 
         /// <summary>筛选条的节点引用包（Presenter 只管挂点击与换文案）。</summary>
@@ -425,18 +432,24 @@ namespace AgentLoopBridge
         {
             public GameObject Bar;              // 整条轨道（好友页外全隐藏）
             public RectTransform Rt;
-            public ScrollRect Scroll;
-            public RectTransform Content;       // 胶囊都排这里
+            public RectTransform ChipArea;      // 胶囊容器（手动摆位，自动换行，无布局组）
             public GameObject InputRow;         // 「＋新建」就地输入层（默认隐藏）
             public InputField Input;
             public GameObject OkButton;
             public GameObject CancelButton;
         }
 
-        /// <summary>建分类筛选条：Tabs 下沿（-96）与列表上沿之间塞不进，
-        /// 于是**整条列表让位 34px**（顶距 104→138 由 Presenter 现改，隐藏时改回）。
-        /// 横向 ScrollRect：自建分类可以无限加，胶囊排不下也不能叠死（叠死的症状
-        /// 与「临时」Tab 当年一样是"看得见点不动"，零报错）。</summary>
+        /// <summary>轨道几何（12-11 用户授权整体放大：面板 500×800 后轨道 492 宽）。
+        /// 行高 32，行数由 Presenter 按排布现算。列表顶距同步 `ListTopFor(rows)` 让位。</summary>
+        public const float BarTop = 100f;
+        public const float ChipRowH = 32f;
+        public const float BarSide = 484f;      // 轨道内宽（胶囊换行判据）
+
+        public static float ListTopFor(int rows)
+        {
+            return rows <= 0 ? 104f : BarTop + Mathf.Max(1, rows) * ChipRowH + 8f;
+        }
+
         public static FilterBarRefs BuildFilterBar(Transform bg)
         {
             var refs = new FilterBarRefs();
@@ -444,34 +457,18 @@ namespace AgentLoopBridge
                 ChatUiBuilder.MakeSlicedSprite(TrackBg, 14, 6), TrackBg, Image.Type.Sliced);
             track.anchorMin = new Vector2(0.5f, 1f); track.anchorMax = new Vector2(0.5f, 1f);
             track.pivot = new Vector2(0.5f, 1f);
-            track.sizeDelta = new Vector2(352f, 30f);
-            track.anchoredPosition = new Vector2(0f, -100f);
+            track.sizeDelta = new Vector2(492f, 36f);
+            track.anchoredPosition = new Vector2(0f, -BarTop);
             refs.Bar = track.gameObject;
             refs.Rt = track;
 
-            var scrollGo = MakeRect("CatFilterScroll", track);
-            Stretch(scrollGo, 2f, 2f, 2f, 2f);
-            var scroll = scrollGo.gameObject.AddComponent<ScrollRect>();
-            scroll.horizontal = true; scroll.vertical = false;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
-            scroll.scrollSensitivity = 24f;
-            var vp = MakeRect("Viewport", scrollGo);
-            Stretch(vp, 0f, 0f, 0f, 0f);
-            vp.gameObject.AddComponent<RectMask2D>();
-            vp.gameObject.AddComponent<CanvasRenderer>();
-            scroll.viewport = vp;
-            var content = MakeRect("Content", vp);
-            content.anchorMin = new Vector2(0f, 0f); content.anchorMax = new Vector2(0f, 1f);
-            content.pivot = new Vector2(0f, 0.5f);
-            var hlg = content.gameObject.AddComponent<HorizontalLayoutGroup>();
-            hlg.spacing = 6f; hlg.padding = new RectOffset(6, 6, 4, 4);
-            hlg.childControlWidth = true; hlg.childControlHeight = true;
-            hlg.childForceExpandWidth = false; hlg.childForceExpandHeight = false;
-            var fitter = content.gameObject.AddComponent<ContentSizeFitter>();
-            fitter.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
-            scroll.content = content;
-            refs.Scroll = scroll;
-            refs.Content = content;
+            // 胶囊容器：普通矩形，胶囊由 Presenter 逐枚手动摆位（自动换行）。
+            refs.ChipArea = MakeRect("ChipArea", track);
+            refs.ChipArea.anchorMin = new Vector2(0f, 1f); refs.ChipArea.anchorMax = new Vector2(1f, 1f);
+            refs.ChipArea.pivot = new Vector2(0.5f, 1f);
+            refs.ChipArea.offsetMin = new Vector2(2f, 2f);
+            refs.ChipArea.offsetMax = new Vector2(-2f, -2f);
+
             track.gameObject.SetActive(false);   // 显隐由 Presenter 每次渲染决定
 
             // 「＋新建」就地输入层：盖在整条筛选条上（默认隐藏）。预制件里没有第二个
@@ -505,17 +502,23 @@ namespace AgentLoopBridge
             return refs;
         }
 
-        /// <summary>一枚筛选胶囊。宽度按字数现算（两字 ≈48，"导入游戏关系"六字 ≈104），
-        /// 高度固定 24。选中态 = 青绿底白粗字（与 ✓ 传音键同色 —— 玩家认得这是"当前生效"）。</summary>
-        public static GameObject BuildFilterChip(Transform content, string name, string label)
+        /// <summary>胶囊宽（字号 14：两字词 40，＋新建 54，导入游戏关系 96）。</summary>
+        public static float ChipWidth(string label)
         {
-            var rt = MakeImage(name, content,
-                ChatUiBuilder.MakeSlicedSprite(Color.white, 12, 5), Color.white, Image.Type.Sliced);
-            var le = rt.gameObject.AddComponent<LayoutElement>();
-            le.preferredWidth = 20f + Mathf.Max(2, label.Length) * 13f;
-            le.preferredHeight = 22f;
+            return 12f + Mathf.Max(2, label.Length) * 14f;
+        }
+
+        public static GameObject BuildFilterChip(Transform area, string name, string label, float x, float y)
+        {
+            var rt = MakeImage(name, area,
+                ChatUiBuilder.MakeSlicedSprite(Color.white, 10, 4), Color.white, Image.Type.Sliced);
+            rt.anchorMin = new Vector2(0f, 1f);
+            rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(ChipWidth(label), 28f);
+            rt.anchoredPosition = new Vector2(x, y);
             rt.gameObject.AddComponent<Button>().targetGraphic = rt.GetComponent<Image>();
-            var txt = MakeText("Label", rt, label, 12f, TextSub, TextAnchor.MiddleCenter);
+            var txt = MakeText("Label", rt, label, 14f, TextSub, TextAnchor.MiddleCenter);
             Stretch(UiRects.SelfOf(txt), 2f, 0f, 2f, 0f);
             return rt.gameObject;
         }
@@ -534,19 +537,69 @@ namespace AgentLoopBridge
             }
         }
 
-        /// <summary>导入确认侧边栏（覆盖列表区的白卡）。用户拍板：曾被玩家删过的人
-        /// **逐个或批量确认**才拉回 —— 所以每行自带勾选，底部三键。
-        /// 位置 = 列表区（顶 138 起、底让开状态栏），盖住列表而不是弹在面板外。</summary>
+        /// <summary>「更多▾」下拉卡（自建分类清单 + ＋新建入口）。**无滚动无遮罩**：
+        /// 行由调用方手动摆位；分类数在 UI 上本就该克制（>10 个时卡片也排得下，
+        /// 面板 620 高有空间），不做分页。</summary>
+        public sealed class DropdownRefs
+        {
+            public GameObject Panel;
+            public RectTransform Rt;
+        }
+
+        public static DropdownRefs BuildCatDropdown(Transform bg)
+        {
+            var refs = new DropdownRefs();
+            var card = MakeImage("CatDropdown", bg,
+                ChatUiBuilder.MakeSlicedSprite(CardBg, 12, 6), CardBg, Image.Type.Sliced);
+            card.anchorMin = new Vector2(0.5f, 1f); card.anchorMax = new Vector2(0.5f, 1f);
+            card.pivot = new Vector2(0.5f, 1f);
+            card.sizeDelta = new Vector2(220f, 40f);      // 高度由调用方按行数现设
+            card.anchoredPosition = new Vector2(90f, -(BarTop + 40f));
+            refs.Panel = card.gameObject;
+            refs.Rt = card;
+            card.gameObject.SetActive(false);
+            return refs;
+        }
+
+        /// <summary>下拉卡里的一行（手动摆位；选中行青绿底白字，＋新建行绿字白底）。</summary>
+        public static GameObject BuildDropdownRow(Transform card, string name, string label,
+                                                  float y, bool selected, bool createEntry)
+        {
+            var rt = MakeImage(name, card,
+                ChatUiBuilder.MakeSlicedSprite(selected ? AccentGreen : PageBg, 8, 3),
+                selected ? AccentGreen : PageBg, Image.Type.Sliced);
+            rt.anchorMin = new Vector2(0f, 1f); rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(204f, 32f);
+            rt.anchoredPosition = new Vector2(8f, y);
+            rt.gameObject.AddComponent<Button>().targetGraphic = rt.GetComponent<Image>();
+            var txt = MakeText("Label", rt, label, 14f,
+                selected ? Color.white : (createEntry ? AccentGreen : TextDark), TextAnchor.MiddleLeft);
+            Stretch(UiRects.SelfOf(txt), 10f, 0f, 10f, 0f);
+            return rt.gameObject;
+        }
+
+        /// <summary>导入确认卡（覆盖列表区的白卡）。用户拍板：曾被玩家删过的人
+        /// **逐个或批量确认**才拉回 —— 每行自带勾选，底部三键。
+        /// **无滚动无遮罩**：行手动摆位，最多列 10 人（超出显示"…还有 N 人"，
+        /// 下一批随「全选/确认」照常生效 —— 待确认名单本就来自关系层，10 人封顶是排版约束）。</summary>
         public sealed class ImportPanelRefs
         {
             public GameObject Panel;
+            public RectTransform Rt;
             public Text Title;
             public Text Sub;
-            public RectTransform ListContent;
+            public RectTransform ListArea;          // 行容器（手动摆位）
             public GameObject SelectAllButton;
             public GameObject ConfirmButton;
             public Text ConfirmText;
             public GameObject CancelButton;
+        }
+
+        /// <summary>卡片高度：题头 58 + 行区 n×42 + 底栏 48。</summary>
+        public static float ImportPanelHeight(int rows)
+        {
+            return 58f + Mathf.Max(1, rows) * 42f + 48f;
         }
 
         public static ImportPanelRefs BuildImportPanel(Transform bg)
@@ -556,9 +609,10 @@ namespace AgentLoopBridge
                 ChatUiBuilder.MakeSlicedSprite(CardBg, 16, 8), CardBg, Image.Type.Sliced);
             card.anchorMin = new Vector2(0.5f, 1f); card.anchorMax = new Vector2(0.5f, 1f);
             card.pivot = new Vector2(0.5f, 1f);
-            card.sizeDelta = new Vector2(352f, 330f);
-            card.anchoredPosition = new Vector2(0f, -144f);
+            card.sizeDelta = new Vector2(484f, 180f);     // 高度由调用方按行数现设
+            card.anchoredPosition = new Vector2(0f, -(ListTopFor(2) + 6f));
             refs.Panel = card.gameObject;
+            refs.Rt = card;
             card.gameObject.SetActive(false);
 
             var title = MakeText("Title", card, "确认拉入", 14f, TextDark, TextAnchor.MiddleCenter);
@@ -576,28 +630,11 @@ namespace AgentLoopBridge
             sRt.offsetMin = new Vector2(12f, -50f); sRt.offsetMax = new Vector2(-12f, -30f);
             refs.Sub = sub;
 
-            var scrollGo = MakeRect("ListScroll", card);
-            scrollGo.anchorMin = new Vector2(0f, 0f); scrollGo.anchorMax = new Vector2(1f, 1f);
-            scrollGo.offsetMin = new Vector2(8f, 46f); scrollGo.offsetMax = new Vector2(-8f, -54f);
-            var scroll = scrollGo.gameObject.AddComponent<ScrollRect>();
-            scroll.horizontal = false; scroll.vertical = true;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
-            var vp = MakeRect("Viewport", scrollGo);
-            Stretch(vp, 0f, 0f, 0f, 0f);
-            vp.gameObject.AddComponent<RectMask2D>();
-            vp.gameObject.AddComponent<CanvasRenderer>();
-            scroll.viewport = vp;
-            var content = MakeRect("Content", vp);
-            content.anchorMin = new Vector2(0f, 1f); content.anchorMax = Vector2.one;
-            content.pivot = new Vector2(0.5f, 1f);
-            var vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = 4f; vlg.padding = new RectOffset(6, 6, 4, 4);
-            vlg.childControlWidth = true; vlg.childControlHeight = true;
-            vlg.childForceExpandWidth = true; vlg.childForceExpandHeight = false;
-            var fitter = content.gameObject.AddComponent<ContentSizeFitter>();
-            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            scroll.content = content;
-            refs.ListContent = content;
+            refs.ListArea = MakeRect("ListArea", card);
+            refs.ListArea.anchorMin = new Vector2(0f, 1f); refs.ListArea.anchorMax = new Vector2(1f, 1f);
+            refs.ListArea.pivot = new Vector2(0.5f, 1f);
+            refs.ListArea.offsetMin = new Vector2(8f, 44f);
+            refs.ListArea.offsetMax = new Vector2(-8f, -54f);
 
             refs.SelectAllButton = MakeClickable("ImpAllBtn", card.transform, "全选", 12f);
             var aRt = UiRects.SelfOf(refs.SelectAllButton.GetComponent<Image>());
@@ -608,16 +645,20 @@ namespace AgentLoopBridge
             var aTxt = refs.SelectAllButton.GetComponentInChildren<Text>();
             if (aTxt != null) aTxt.color = AccentGreen;
 
-            refs.ConfirmButton = MakeClickable("ImpOkBtn", card.transform, "确认拉入", 12f);
-            var cRt = UiRects.SelfOf(refs.ConfirmButton.GetComponent<Image>());
+            // ★ 确认键必须用**不透明白精灵**再染青绿 ★（12-11 实机：按钮隐形）
+            // `MakeClickable` 的底板精灵是全透明 (0,0,0,0)——`Image.color` 是**乘法染色**，
+            // 透明像素乘任何颜色仍是透明 ⇒ 白字画在白卡上 = 完全隐形（还能点到，
+            // 但玩家看到的就是"没有确认键"）。绿字的全选/取消不受影响，正是截图里的对比。
+            var cBtn = MakeImage("ImpOkBtn", card.transform,
+                ChatUiBuilder.MakeSlicedSprite(Color.white, 10, 4), AccentGreen, Image.Type.Sliced);
+            cBtn.gameObject.AddComponent<Button>().targetGraphic = cBtn.GetComponent<Image>();
+            refs.ConfirmText = MakeText("Label", cBtn, "确认拉入", 13f, Color.white, TextAnchor.MiddleCenter);
+            var cRt = UiRects.SelfOf(cBtn);
             cRt.anchorMin = new Vector2(0.5f, 0f); cRt.anchorMax = new Vector2(0.5f, 0f);
             cRt.pivot = new Vector2(0.5f, 0f);
-            cRt.sizeDelta = new Vector2(120f, 28f);
-            cRt.anchoredPosition = new Vector2(20f, 10f);
-            refs.ConfirmText = refs.ConfirmButton.GetComponentInChildren<Text>();
-            if (refs.ConfirmText != null) { refs.ConfirmText.color = Color.white; }
-            var cImg = refs.ConfirmButton.GetComponent<Image>();
-            if (cImg != null) cImg.color = AccentGreen;
+            cRt.sizeDelta = new Vector2(140f, 30f);
+            cRt.anchoredPosition = new Vector2(24f, 10f);
+            refs.ConfirmButton = cBtn.gameObject;
 
             refs.CancelButton = MakeClickable("ImpCancelBtn", card.transform, "取消", 12f);
             var xRt = UiRects.SelfOf(refs.CancelButton.GetComponent<Image>());
@@ -630,28 +671,31 @@ namespace AgentLoopBridge
             return refs;
         }
 
-        /// <summary>侧边栏里的一行（名字 + 右侧勾选态按钮）。勾选态由调用方经
+        /// <summary>导入卡里的一行（**手动摆位**：名字 + 右侧勾选态按钮）。勾选态由调用方经
         /// `SetImportRowChecked` 翻转 —— 与行内复选框同理，**可见状态必须跟着点击动**，
         /// 09-17 那次"计数在动、绿勾永不亮"的事故就是漏了这条。</summary>
-        public static GameObject BuildImportRow(Transform content, string name, string label, out Text state)
+        public static GameObject BuildImportRow(Transform area, string name, string label, float y)
         {
-            var rt = MakeImage(name, content,
+            var rt = MakeImage(name, area,
                 ChatUiBuilder.MakeSlicedSprite(PageBg, 10, 4), PageBg, Image.Type.Sliced);
-            var le = rt.gameObject.AddComponent<LayoutElement>();
-            le.preferredHeight = 30f; le.flexibleWidth = 1f;
-            var txt = MakeText("Name", rt, label, 13f, TextDark, TextAnchor.MiddleLeft);
+            rt.anchorMin = new Vector2(0f, 1f); rt.anchorMax = new Vector2(0f, 1f);
+            rt.pivot = new Vector2(0f, 1f);
+            rt.sizeDelta = new Vector2(460f, 36f);
+            rt.anchoredPosition = new Vector2(0f, y);
+            rt.gameObject.AddComponent<Button>().targetGraphic = rt.GetComponent<Image>();
+            var txt = MakeText("Name", rt, label, 15f, TextDark, TextAnchor.MiddleLeft);
             var nRt = UiRects.SelfOf(txt);
             nRt.anchorMin = new Vector2(0f, 0f); nRt.anchorMax = new Vector2(1f, 1f);
             nRt.pivot = new Vector2(0.5f, 0.5f);
-            nRt.offsetMin = new Vector2(12f, 0f); nRt.offsetMax = new Vector2(-84f, 0f);
+            nRt.offsetMin = new Vector2(14f, 0f); nRt.offsetMax = new Vector2(-106f, 0f);
             var btnGo = MakeImage("Toggle", rt,
                 ChatUiBuilder.MakeSlicedSprite(TrackBg, 10, 4), TrackBg, Image.Type.Sliced);
             btnGo.anchorMin = new Vector2(1f, 0.5f); btnGo.anchorMax = new Vector2(1f, 0.5f);
             btnGo.pivot = new Vector2(1f, 0.5f);
-            btnGo.sizeDelta = new Vector2(72f, 24f);
-            btnGo.anchoredPosition = new Vector2(-8f, 0f);
+            btnGo.sizeDelta = new Vector2(92f, 30f);
+            btnGo.anchoredPosition = new Vector2(-10f, 0f);
             btnGo.gameObject.AddComponent<Button>().targetGraphic = btnGo.GetComponent<Image>();
-            state = MakeText("State", btnGo, "待选", 12f, TextFaint, TextAnchor.MiddleCenter);
+            var state = MakeText("State", btnGo, "待选", 14f, TextFaint, TextAnchor.MiddleCenter);
             Stretch(UiRects.SelfOf(state), 0f, 0f, 0f, 0f);
             return rt.gameObject;
         }

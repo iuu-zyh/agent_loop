@@ -68,6 +68,27 @@ def test_store_mirror_reset_and_ops():
         assert re.search(r"public static .*%s\(" % fn, src), f"ContactStore.{fn} 被删"
 
 
+def test_into_world_reset_precedes_identity_declaration():
+    """进世界时作废必须排在**宣告身份之前**（12-12 定案，取代 12-11 的"事后恢复"）。
+
+    `ResetForWorld` 会清掉回包判废基准 `_expectedWorld`，而 `WorldMatches` 对空基准
+    fail-closed。两种修法都能让重拉回包写进镜像：
+
+      · 12-11：原位作废 → 立刻 `ExpectWorld(...)` 恢复基准；
+      · 12-12（现行）：**作废前置**（在 `FillWorldIdentity` 之前），基准只被宣告一次。
+
+    取后者：前者在"作废完、恢复前"留了一段空基准窗口，期间到达的回包一概被判废；
+    后者物理上不存在这段窗口。本测试钉的是**顺序**这个不变量。
+    """
+    src = _read("csharp/app/ModMain.cs")
+    i_reset = src.index("ContactDuty.ResetForWorld()")
+    i_fill = src.index("FillWorldIdentity(p, true, true)")
+    assert i_reset < i_fill, (
+        "作废排在宣告身份之后 —— `_expectedWorld` 会被抹掉，本次进世界的四条重拉整局被判废"
+        "（症状：临时页永远加载中、已故行整局不出现）"
+    )
+
+
 def test_builtin_names_identical_across_languages():
     """Python BUILTIN_CATEGORIES 与 C# ContactCategoryCore.BuiltinNames 逐字同序。"""
     py_src = _read("storage/contacts_store.py")

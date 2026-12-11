@@ -549,13 +549,20 @@ namespace AgentLoopBridge
         // （失败的写入会被这次重拉抹掉，不会假装成功）。
         // ------------------------------------------------------------------
 
-        /// <summary>拉取分类名录（内置七类 + 玩家自建）。失败静默保持现状。</summary>
+        /// <summary>拉取分类名录（内置 + 自建）。失败静默保持现状。
+        /// ★ 12-11 补日志 ★：这条链路曾整场静默失败（回包 ok:false 无人知晓，
+        /// 症状是"导入成功却看不见人"——列表数据全在这份镜像上）。</summary>
         public static void RequestCategories()
         {
             if (_ws == null) return;
             _ws.SendRequest("list_categories", new JObject(), resp =>
             {
-                if (resp["ok"]?.Value<bool>() != true) return;
+                if (resp["ok"]?.Value<bool>() != true)
+                {
+                    ModMain.P("[ContactDuty] list_categories 失败："
+                              + (resp["error"]?.ToString() ?? "?") + "（名录镜像保持现状）");
+                    return;
+                }
                 if (!WorldKnown(resp)) return;
                 string rw;
                 if (!WorldMatches(resp, out rw)) { NoteStaleReply(); return; }
@@ -596,7 +603,16 @@ namespace AgentLoopBridge
                     }
                 }
                 ContactStore.SetCategories(recs);
+                ModMain.P("[ContactDuty] 名录镜像已更新：" + recs.Count + " 类 / 成员共 "
+                          + TotalCatMembers(recs) + " 人");
             }, 8000);
+        }
+
+        private static int TotalCatMembers(List<CategoryRec> recs)
+        {
+            int n = 0;
+            for (int i = 0; i < recs.Count; i++) n += recs[i].MemberOrder.Count;
+            return n;
         }
 
         /// <summary>建/删分类（乐观翻转 + RPC + 回包校准）。`add=false` 走删除（内置会被 Python 拒）。</summary>

@@ -24,22 +24,25 @@ namespace AgentLoopBridge
     internal static class ContactCategoryCore
     {
         /// <summary>内置分类（顺序 = 筛选条胶囊顺序）。名字**就是键**，
-        /// 与 Python `BUILTIN_CATEGORIES` 逐字一致 —— 改一处必须改两处 + 两边的测试。</summary>
+        /// 与 Python `BUILTIN_CATEGORIES` 逐字一致 —— 改一处必须改两处 + 两边的测试。
+        /// ★ 没有"情人"（12-11 重扒反编定案）★：游戏自己的关系匹配把 Lover（情人）
+        /// 与 Married 一并算"道侣"（`decomp_tool_dump.txt`：`relCn=="道侣"||relCn=="情人"`），
+        /// 亲族树上情人关系就标在「道侣」框下 —— 单列"情人"是造一个游戏 UI 不存在的分类。</summary>
         public static readonly string[] BuiltinNames =
         {
-            "道侣", "情人", "亲人", "结义", "师傅", "徒弟", "仇人",
+            "道侣", "亲人", "结义", "师傅", "徒弟", "仇人",
         };
 
         /// <summary>筛选条的两个派生项也是保留名（自建分类撞名会让两枚胶囊歧义）。</summary>
         public static readonly string[] ReservedExtra = { "全部", "好友" };
 
-        /// <summary>正式关系（中文标签）→ 内置分类；无对应返回 null。</summary>
+        /// <summary>正式关系（中文标签）→ 内置分类；无对应返回 null。
+        /// "情人"归"道侣"（游戏语义，见 `BuiltinNames` 注释）。</summary>
         public static string RelationCategory(string relCn)
         {
             switch (relCn)
             {
-                case "道侣": return "道侣";
-                case "情人": return "情人";
+                case "道侣": case "情人": return "道侣";
                 case "父母": case "子女": case "私生子女":
                 case "义父母": case "义子女": case "兄弟姐妹":
                     return "亲人";
