@@ -68,6 +68,15 @@ def test_store_mirror_reset_and_ops():
         assert re.search(r"public static .*%s\(" % fn, src), f"ContactStore.{fn} 被删"
 
 
+def test_into_world_baseline_restored_after_reset():
+    """12-11 实机定案：进世界 `ResetForWorld` 会清掉判废基准，若不立刻恢复，
+    紧随其后的重拉回包整局被静默拒收（症状：导入成功却看不见人）。"""
+    src = _read("csharp/app/ModMain.cs")
+    m = re.search(r"ContactDuty\.ResetForWorld\(\);.*?ContactDuty\.ExpectWorld\(UnitSnapshot\.PlayerUnitId\(\)\)",
+                  src, re.S)
+    assert m, "作废与恢复基准的顺序被拆——恢复必须紧跟 ResetForWorld、在重拉之前"
+
+
 def test_builtin_names_identical_across_languages():
     """Python BUILTIN_CATEGORIES 与 C# ContactCategoryCore.BuiltinNames 逐字同序。"""
     py_src = _read("storage/contacts_store.py")

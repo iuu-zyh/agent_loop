@@ -74,9 +74,11 @@ KNOWN_FILE = "known.json"
 # 玩家分类名录（内置分类 + 自建分类的成员名单）。与 contacts.json 分开的理由同 hidden.json：
 # 那份的读侧契约是"手动好友列表"，而这份记的是**玩家自己组织的名录**（一个 NPC 可属多个分类）。
 CATEGORIES_FILE = "categories.json"
-# 内置分类：名字**就是键**（中文，与 `UnitSnapshot.RelationCn` 的标签同口径）。
-# 「好友」不在其中 —— 它是 contacts.json 的派生过滤，不另存一份名单（两份真相必然漂移）。
-BUILTIN_CATEGORIES = ("道侣", "情人", "亲人", "结义", "师傅", "徒弟", "仇人")
+# 内置分类：名字**就是键**（中文）。**没有"情人"这一类** —— 12-11 重扒反编定案：
+# 游戏自己的关系匹配（`decomp_tool_dump.txt` RelationMatch）把 `Lover`（情人）与
+# `Married` 一并当"道侣"（`relCn=="道侣" || relCn=="情人"`），亲族树上情人关系
+# 就标在「道侣」框下。单列"情人"会造出一个游戏 UI 里不存在的分类，玩家按树找对不上。
+BUILTIN_CATEGORIES = ("道侣", "亲人", "结义", "师傅", "徒弟", "仇人")
 # 自建分类不许占用这些名字（内置七类 + 筛选条的两个派生项）。
 RESERVED_CATEGORY_NAMES = BUILTIN_CATEGORIES + ("全部", "好友")
 CATEGORY_NAME_MAX = 12  # 胶囊宽度按 ≤12 字排版；再长的名字玩家多半是误填

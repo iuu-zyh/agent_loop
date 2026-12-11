@@ -820,6 +820,12 @@ namespace AgentLoopBridge
                 //      "同一连接按序处理 ⇒ 必然读到新名单"不再是唯一防线。
                 try { ContactDuty.ResetForWorld(); }
                 catch (Exception rce) { P("[AgentLoopBridge] 换存档后作废通讯录镜像失败: " + rce.Message); }
+                // ★ 12-11 修复：作废必须把判废基准一起清掉（那是 10-18 的语义），但清完之后
+                //   若此刻身份读得到，必须**当场恢复**——否则下面紧跟着的重拉回包全被
+                //   `WorldMatches` 按"基准未确认"拒收，而判废日志是一次性的（首轮合法拒收
+                //   已把额度用掉）⇒ 整局名录/好友/隐藏镜像全空且**零日志**
+                //   （实机症状："导入成功却看不见人"，要等第一次存档才自愈）。
+                try { ContactDuty.ExpectWorld(UnitSnapshot.PlayerUnitId()); } catch { }
                 try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); ContactDuty.RequestCategories(); }
                 catch (Exception ce) { P("[AgentLoopBridge] 换存档后重拉通讯录失败: " + ce.Message); }
                 // 未读登记同理（10-18）：红点/横幅记的是**上一个世界**的传音，在新档里毫无意义

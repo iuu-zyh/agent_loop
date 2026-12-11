@@ -59,8 +59,10 @@ namespace AgentLoopBridge
                 try
                 {
                     var player = g.world.playerUnit;
+                    // 玩家簿方向（12-11 定案，与通讯录 `SubOf` 同源）：旧写法读对方簿，
+                    // 不对称关系全反（师傅被快照成"徒弟"，死者行就按错的标签显示）。
                     if (player != null)
-                        rel = UnitSnapshot.RelationCn(u.data.unitData.relationData.GetRelation(player).ToString());
+                        rel = UnitSnapshot.RelationCn(player.data.unitData.relationData.GetRelation(u).ToString());
                     if (rel == "None") rel = "";
                 }
                 catch { }

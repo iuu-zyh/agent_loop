@@ -38,7 +38,7 @@ namespace AgentLoopBridge.Tests
 
             // —— 关系映射 ——
             Eq("道侣直通", ContactCategoryCore.RelationCategory("道侣"), "道侣");
-            Eq("情人直通", ContactCategoryCore.RelationCategory("情人"), "情人");
+            Eq("情人归道侣", ContactCategoryCore.RelationCategory("情人"), "道侣");   // 12-11 反编定案
             Eq("父母归亲人", ContactCategoryCore.RelationCategory("父母"), "亲人");
             Eq("子女归亲人", ContactCategoryCore.RelationCategory("子女"), "亲人");
             Eq("私生子女归亲人", ContactCategoryCore.RelationCategory("私生子女"), "亲人");
