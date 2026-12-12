@@ -2558,28 +2558,45 @@ namespace AgentLoopBridge
         /// <summary>
         /// 死者判定：**活人优先**（12-12 修）。判定顺序收在纯核 <see cref="DeadJudgeCore"/>，
         /// 这里只负责把四个判据现读出来：
-        ///   ① 精确身份此刻解析得到活体 ⇒ 不是死者（顺带省掉原来的按名遍历账本）；
-        ///   ② 精确身份在死亡账本里 ⇒ 是死者；
-        ///   ③ 走到按名兜底之前先看世上还有没有同名活人 ⇒ 有就不判死
-        ///      （旧实现"id 没命中就按名查账本"，同名死者在世 ⇒ 活人被判成已故）。
+        ///   ① 精确身份此刻解析得到活体 ⇒ **不是死者**（账本一律不看）；
+        ///   ② 世上还有叫这个名字的活人 ⇒ **不是死者**（账本一律不看）——
+        ///      账本命中只说明"引擎给这个人记过一笔死亡"，不等于"他此刻不在世上"：
+        ///      账本属于存档数据、与当前世界容器可能不同步，登记表给的 id 也可能是陈旧的。
+        ///      宁可少报一次死亡，不可把活人说成已故（12-12 用户报障）。
+        ///   ③ 精确身份在死亡账本里 ⇒ 是死者；
+        ///   ④ 账本里有这个名字 ⇒ 是死者。
+        /// 每次判死都留一行证据日志（哪条路命中、账本 id / 账本名），下次再出现能直接定位。
         /// 消费方：传音不回复（ChatPresenter 收件人判定）、自主交互剔除（NpcInitiativeMonitor）、
         ///         通讯录已故行 / 「临时」页剔除。
         /// </summary>
         public static bool IsDead(string unitId, string name)
         {
-            object dieData, unitDieData; string foundId;
+            object dieData = null, unitDieData = null; string foundId = "";
             bool aliveById = AliveById(unitId);
-            // 账本定位**只走 `FindDead`**（第三套定位逻辑 = 三处漂移）：`name` 传空 = 只按 id 查，
-            // 不让它顺手按名兜底 —— 那正是"同名死者顶替活人"的那条路。
-            bool ledgerHasId = !aliveById && !string.IsNullOrEmpty(unitId)
-                               && FindDead(unitId, null, out dieData, out unitDieData, out foundId);
-            bool aliveByName = false, ledgerHasName = false;
-            if (!aliveById && !ledgerHasId)
+            bool aliveByName = !aliveById && AliveByName(name);
+            bool ledgerHasId = false, ledgerHasName = false;
+            if (!aliveById && !aliveByName)
             {
-                aliveByName = AliveByName(name);
-                if (!aliveByName) ledgerHasName = FindDead(null, name, out dieData, out unitDieData, out foundId);
+                // 账本定位**只走 `FindDead`**（第三套定位逻辑 = 三处漂移）：`name` 传空 = 只按 id 查，
+                // 不让它顺手按名兜底 —— 两条路分开，命中哪条才如实记进日志。
+                ledgerHasId = !string.IsNullOrEmpty(unitId)
+                              && FindDead(unitId, null, out dieData, out unitDieData, out foundId);
+                if (!ledgerHasId)
+                    ledgerHasName = FindDead(null, name, out dieData, out unitDieData, out foundId);
             }
-            return DeadJudgeCore.IsDead(aliveById, ledgerHasId, aliveByName, ledgerHasName);
+            bool dead = DeadJudgeCore.IsDead(aliveById, aliveByName, ledgerHasId, ledgerHasName);
+            if (dead)
+            {
+                try
+                {
+                    ModMain.P("[UnitSnapshot] 判定已故：" + (ledgerHasId ? "精确 id" : "按名")
+                              + " 命中死亡账本（查询 id=" + (unitId ?? "") + " 名字=" + (name ?? "")
+                              + " 账本 id=" + foundId + " 账本名=" + DeadName(dieData)
+                              + "）—— 此刻世界里按 id 与按名都找不到活体");
+                }
+                catch { }
+            }
+            return dead;
         }
 
         /// <summary>精确身份此刻是不是活体（`GetUnit` 对查不到的串会**按名兜底**，必须回验 unitID）。</summary>

@@ -14,12 +14,15 @@
   的行上就反了。新增纯核 `RelationLabelCore.CounterpartCn` 在**渲染侧**统一翻面（活人行与已故行同源），
   存储侧（`known.json`）一个字不动 —— 改存储的话老快照里已死的人永远翻不回来。
 - ② 旧 `IsDead` 在 id 没命中账本时**按名遍历死亡账本**，而收件人判定拿到的 id 常为空 ⇒ 同名死者在世时
-  活人被判死。新增纯核 `DeadJudgeCore`（活人优先：id 活着 → 活；id 在账本 → 死；按名兜底前先看有没有
-  同名活人），`UnitSnapshot.IsDead` 按该顺序取四个判据，账本定位仍只走 `FindDead`（不新增第三套定位）。
+  活人被判死。用户复报「实际上不存在同名」⇒ 剩下的可能是**账本里有他的记录但人还活着**（账本是存档
+  数据，引擎只在 `WorldUnitBase.Die()` 里 `AddUnitDie` 记一笔"发生过死亡"，与当前世界容器不保证同步；
+  登记表给的 id 也可能陈旧）。判据因此收紧为**活人优先**：按 id **或按名**只要还找得到活人，账本一律
+  不看；世界里确实没有他，账本命中才作数（纯核 `DeadJudgeCore`），账本定位仍只走 `FindDead`。
+  代价：真死者若有活着的同名者会被当成活人。判死另留一行证据日志（哪条路命中、账本 id / 账本名）。
 - ⑤ `SystemPrompt._relation_phrase` 对有方向的关系改写成「{ta}是你的X」（师傅/徒弟/父母/子女/私生子女/
   义父母/义子女），对称关系与「不是关系的关系」措辞不变。
-- 验证：C# 新增 `RelationLabelCoreTests`（22 断言）+ `DeadJudgeCoreTests`（24 断言）全绿；
-  Python 新增 `tests/test_contact_relation_direction_contract.py` 11 项全绿，变异验证 6/6 捕获；
+- 验证：C# 新增 `RelationLabelCoreTests`（22 断言）+ `DeadJudgeCoreTests`（26 断言）全绿；
+  Python 新增 `tests/test_contact_relation_direction_contract.py` 13 项全绿，变异验证 8/8 捕获；
   受影响子集（`run_tests_for.py --changed`）除既有 `test_packaged_exe_is_not_stale`（Nuitka 产物 12-06
   落后于 `tools/*.py`，本轮之前就红）外全绿；C# Release 编译 0 错误。
 - 没验证的：**未实机**（游戏与服务当前正在运行，未部署）；关系人称、死亡误判、临时页与已故行都要进游戏

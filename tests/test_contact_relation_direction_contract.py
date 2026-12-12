@@ -17,8 +17,11 @@
 而收件人判定拿到的 id 常常是空的（按名开窗 / 关系层按名解析的人都不进 `UnitIdRegistry`），
 于是**只要世上有一个同名死者，活着的同名 NPC 就被判成已故**（本工程：重名是常态）。
 
-修法：判定顺序改成「活人优先」——精确身份活着 ⇒ 活；精确身份在账本 ⇒ 死；
-按名兜底之前先看还有没有同名活人 ⇒ 有就不判死。顺序收在纯核 `DeadJudgeCore`。
+用户复报「实际上不存在同名」⇒ 剩下的可能是：**账本里确有他的记录，但他此刻还活着**
+（账本属于存档数据、与世界容器可能不同步；登记表给的 id 也可能是陈旧的）。
+
+修法：判定顺序改成**活人优先**——按 id **或按名**只要还找得到活人，账本一个字节都不看；
+世界里确实没有他，账本命中才作数。顺序收在纯核 `DeadJudgeCore`，判死留一行证据日志。
 
 ## ③ L1 玩家段的师徒方向（「你与他结着师傅之谊」读不出谁是师傅）
 
@@ -122,12 +125,29 @@ def test_id_lookup_never_falls_back_to_name_inside_is_dead():
     )
 
 
-def test_alive_by_name_gate_precedes_the_name_lookup():
-    """按名兜底之前必须先看「还有没有同名活人」—— 顺序反了等于没这道闸。"""
+def test_any_living_unit_Blocks_the_ledger_entirely():
+    """★ 12-12 用户复报（"不存在同名"）★ **按 id 或按名只要还找得到活人，账本一律不看**。
+
+    账本命中只说明"引擎给这个人记过一笔死亡"，不等于"他此刻不在世上"（账本属于存档数据、
+    与世界容器可能不同步；登记表给的 id 也可能是陈旧的）。所以两道活体判据必须排在
+    **两条账本查询之前**，而不是只挡按名那一条。
+    """
     body = _strip_comments(_body(_read("game/UnitSnapshot.cs"), "public static bool IsDead("))
+    i_alive_id = body.index("AliveById(unitId)")
     i_alive_name = body.index("AliveByName(name)")
+    i_ledger_id = body.index("FindDead(unitId, null,")
     i_ledger_name = body.index("FindDead(null, name,")
-    assert i_alive_name < i_ledger_name, "同名活人这道闸排在按名查账本之后（等于没闸）"
+    assert i_alive_id < i_ledger_id and i_alive_id < i_ledger_name, "按 id 查活体排在账本之后（等于没闸）"
+    assert i_alive_name < i_ledger_id and i_alive_name < i_ledger_name, (
+        "按名查活体排在账本之后 —— 账本里有记录但人还活着时，活人照样被判死"
+    )
+
+
+def test_positive_verdict_leaves_evidence():
+    """判死必须留一行证据（哪条路命中、账本 id / 账本名）—— 否则下次再出现只能靠猜。"""
+    body = _strip_comments(_body(_read("game/UnitSnapshot.cs"), "public static bool IsDead("))
+    assert "判定已故" in body and "ModMain.P(" in body, "判死没有留证据日志"
+    assert "DeadName(dieData)" in body, "证据里没有账本里的名字（无法核对「是不是同一个人」）"
 
 
 def test_alive_by_id_verifies_the_returned_unit_id():
