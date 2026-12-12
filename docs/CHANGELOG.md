@@ -1,5 +1,30 @@
 # 开发日志
 
+## 2026-12-12 · 通讯录关系人称 / 死亡误判 / 临时页加载中（fix/contact-relation-and-dead-gate）
+
+- 为什么：用户报五件事 —— ① 我是某 NPC 的师父，通讯录他那一行却写「师傅」（人称反了，其余关系同理）；
+  ② NPC 没死，对话却提示「也许是已经遭遇了不测」；③ 通讯录「临时」页永远显示「加载中」；
+  ④ 加了好友的 NPC 死后从通讯录消失（**不正常**，设计上死者必须留行）；⑤ 结成师徒后 L1 玩家段写
+  「你与他结着师傅之谊」，没说清谁是师傅谁是徒弟。
+- **③ 与 ④ 是同一个根因**（真机 `Player.log` 钉死）：`OnIntoWorldEvent` 里 `ContactDuty.ResetForWorld()`
+  排在 `FillWorldIdentity` **之后**，把刚宣告的回包判废基准 `_expectedWorld` 抹掉；
+  `WorldMatches` 对空基准 fail-closed ⇒ 进世界后四条重拉（名单/会话索引/隐藏/关系层快照）整局被判废，
+  而 `_mirrorWorld` 同为空串 ⇒ 连「尚未取得存档身份」的提示都不出。修法：作废挪到宣告身份之前。
+- ① 行副标题读的是 **NPC 自己的关系簿**（`GetRelation(player)` = 「玩家是他的什么」），原样贴到这位 NPC
+  的行上就反了。新增纯核 `RelationLabelCore.CounterpartCn` 在**渲染侧**统一翻面（活人行与已故行同源），
+  存储侧（`known.json`）一个字不动 —— 改存储的话老快照里已死的人永远翻不回来。
+- ② 旧 `IsDead` 在 id 没命中账本时**按名遍历死亡账本**，而收件人判定拿到的 id 常为空 ⇒ 同名死者在世时
+  活人被判死。新增纯核 `DeadJudgeCore`（活人优先：id 活着 → 活；id 在账本 → 死；按名兜底前先看有没有
+  同名活人），`UnitSnapshot.IsDead` 按该顺序取四个判据，账本定位仍只走 `FindDead`（不新增第三套定位）。
+- ⑤ `SystemPrompt._relation_phrase` 对有方向的关系改写成「{ta}是你的X」（师傅/徒弟/父母/子女/私生子女/
+  义父母/义子女），对称关系与「不是关系的关系」措辞不变。
+- 验证：C# 新增 `RelationLabelCoreTests`（22 断言）+ `DeadJudgeCoreTests`（24 断言）全绿；
+  Python 新增 `tests/test_contact_relation_direction_contract.py` 11 项全绿，变异验证 6/6 捕获；
+  受影响子集（`run_tests_for.py --changed`）除既有 `test_packaged_exe_is_not_stale`（Nuitka 产物 12-06
+  落后于 `tools/*.py`，本轮之前就红）外全绿；C# Release 编译 0 错误。
+- 没验证的：**未实机**（游戏与服务当前正在运行，未部署）；关系人称、死亡误判、临时页与已故行都要进游戏
+  验一次。详见 [journal](journal/2026-12-12-通讯录关系与死亡判定/README.md)。
+
 ## 2026-12-06 · 打包部署 + 打包形态插件加载实证
 
 - PyInstaller 快速打包开发档（15.8 MB，泄漏扫描通过）+ Nuitka 发行档（4.6 分钟）；部署 exe（md5=d21e6508…）+ DLL（md5=e8b0b6a9…）进游戏目录，编辑器两处补齐三处 md5 一致；staleness 检查转绿。

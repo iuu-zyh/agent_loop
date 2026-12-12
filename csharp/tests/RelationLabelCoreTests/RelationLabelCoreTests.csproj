@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 通讯录关系标签的方向换算（RelationLabelCore.CounterpartCn）单测。
+       套路同 ContactTimeCoreTests：被测源码链接进 net8.0 控制台工程。
+       接线（行副标题真的过了这一层）由 tests/test_contact_relation_direction_contract.py 锁。 -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>RelationLabelCoreTests</AssemblyName>
+    <RootNamespace>AgentLoopBridge.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>CS1587</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\game\RelationLabelCore.cs" />
+  </ItemGroup>
+
+</Project>

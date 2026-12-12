@@ -2556,14 +2556,68 @@ namespace AgentLoopBridge
         }
 
         /// <summary>
-        /// 死者判定（布尔轻封装）：unit_id 精准 O(1) / 按名遍历兜底（同 <see cref="FindDead"/>）。
-        /// 消费方：传音不回复（ChatPresenter 收件人判定）、自主交互剔除（NpcInitiativeMonitor）。
-        /// 活人绝不命中（账本键是死者 ID 集合）——高频路径（候选剔除）成本可忽略。
+        /// 死者判定：**活人优先**（12-12 修）。判定顺序收在纯核 <see cref="DeadJudgeCore"/>，
+        /// 这里只负责把四个判据现读出来：
+        ///   ① 精确身份此刻解析得到活体 ⇒ 不是死者（顺带省掉原来的按名遍历账本）；
+        ///   ② 精确身份在死亡账本里 ⇒ 是死者；
+        ///   ③ 走到按名兜底之前先看世上还有没有同名活人 ⇒ 有就不判死
+        ///      （旧实现"id 没命中就按名查账本"，同名死者在世 ⇒ 活人被判成已故）。
+        /// 消费方：传音不回复（ChatPresenter 收件人判定）、自主交互剔除（NpcInitiativeMonitor）、
+        ///         通讯录已故行 / 「临时」页剔除。
         /// </summary>
         public static bool IsDead(string unitId, string name)
         {
             object dieData, unitDieData; string foundId;
-            return FindDead(unitId, name, out dieData, out unitDieData, out foundId);
+            bool aliveById = AliveById(unitId);
+            // 账本定位**只走 `FindDead`**（第三套定位逻辑 = 三处漂移）：`name` 传空 = 只按 id 查，
+            // 不让它顺手按名兜底 —— 那正是"同名死者顶替活人"的那条路。
+            bool ledgerHasId = !aliveById && !string.IsNullOrEmpty(unitId)
+                               && FindDead(unitId, null, out dieData, out unitDieData, out foundId);
+            bool aliveByName = false, ledgerHasName = false;
+            if (!aliveById && !ledgerHasId)
+            {
+                aliveByName = AliveByName(name);
+                if (!aliveByName) ledgerHasName = FindDead(null, name, out dieData, out unitDieData, out foundId);
+            }
+            return DeadJudgeCore.IsDead(aliveById, ledgerHasId, aliveByName, ledgerHasName);
+        }
+
+        /// <summary>精确身份此刻是不是活体（`GetUnit` 对查不到的串会**按名兜底**，必须回验 unitID）。</summary>
+        private static bool AliveById(string unitId)
+        {
+            if (string.IsNullOrEmpty(unitId)) return false;
+            try
+            {
+                var u = g.world.unit.GetUnit(unitId);
+                if (u == null) return false;
+                string got = null;
+                try { got = u.data.unitData.unitID; } catch { }
+                return !string.IsNullOrEmpty(got) && got == unitId;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>世上还有没有叫这个名字的**活人**（全图扫一次；只在 id 判不出时走）。</summary>
+        private static bool AliveByName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            try
+            {
+                var units = g.world.unit.GetUnits(true);
+                var dyn = (dynamic)units;
+                int cnt = (int)dyn.Count;
+                for (int i = 0; i < cnt; i++)
+                {
+                    WorldUnitBase u = null;
+                    try { u = dyn[i]; } catch { continue; }
+                    if (u == null) continue;
+                    string nm = null;
+                    try { nm = u.data.unitData.propertyData.GetName(); } catch { }
+                    if (!string.IsNullOrEmpty(nm) && nm == name) return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         /// <summary>死者「殁于X年X月」短语；非死者 / 取不到时间 → 空串。
