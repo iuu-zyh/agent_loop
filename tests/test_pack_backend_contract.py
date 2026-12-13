@@ -279,6 +279,7 @@ def test_deploy_gate_releases_when_no_process(monkeypatch, tmp_path):
 
     monkeypatch.setitem(dr.ITEMS, "exe", {"src": src, "targets": [dst], "proc": "AgentLoopServer"})
     monkeypatch.setattr(dr, "running", lambda names: {})
+    monkeypatch.setattr(dr, "BACKUP_DIR", tmp_path / "bak")   # 别往真实备份目录写垃圾
 
     assert dr.deploy("exe", "t", force=False, dry=False) is True
     assert dst.read_bytes() == b"NEW-BUILD", "放行了却没真的换上去"
@@ -409,3 +410,33 @@ def test_deploy_check_lists_every_target():
     src = _text(ROOT / "scripts" / "dev" / "deploy_runtime.py")
     assert "for dst in targets" in src, "--check 没有遍历全部落点"
     assert "已经一致" in src, "没打印「已经一致」就无法一眼看出哪处旧了"
+
+
+def test_backup_names_are_unique_per_target():
+    """备份名必须**唯一到落点** —— 否则后一个备份会盖掉前一个，回滚时只剩一份。
+
+    真实撞车：游戏 `ModExportData/Mod_Jgmg5L/ModAssets/` 与编辑器 `<工程>/ModAssets/`
+    相对路径都算作 "ModAssets"，只拼相对路径时两个落点共用同一个备份名。
+    """
+    dr = _deploy_runtime()
+    if dr.MOD_PROJECT is None:
+        pytest.skip("非作者机：没有模组编辑器工程")
+
+    def bak_name(dst):
+        where = None
+        for rt, root in (("game", dr.MOD_DIR), ("proj", dr.MOD_PROJECT), ("repo", dr.REPO)):
+            if root is None:
+                continue
+            try:
+                rel = str(dst.parent.relative_to(root)).replace("/", "_")
+                where = rt + ("_" + rel if rel else "")
+                break
+            except ValueError:
+                continue
+        return where
+
+    game_bak = bak_name(dr.MOD_DIR / "ModAssets" / "AgentLoopServer.exe")
+    proj_bak = bak_name(dr.MOD_PROJECT / "ModAssets" / "AgentLoopServer.exe")
+    assert game_bak != proj_bak, (
+        f"游戏目录与编辑器工程的备份名相同（{game_bak}）—— 部署时后一个会盖掉前一个"
+    )

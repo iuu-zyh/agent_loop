@@ -262,12 +262,17 @@ def deploy(key: str, tag: str, force: bool, dry: bool) -> bool:
             BACKUP_DIR.mkdir(parents=True, exist_ok=True)
             # 备份名要能认出是**哪个落点**的旧件：同一个产物有多个落点，光靠时间戳会互相盖掉。
             # 落点可能在游戏目录、编辑器工程或仓库三处之下，逐层往上找锚点，找不到就用绝对路径拼。
+            # 备份名必须**唯一到落点**：两个落点的相对路径可能一模一样
+            # （游戏 `ModExportData/Mod_Jgmg5L/ModAssets/` 与编辑器 `<工程>/ModAssets/`
+            # 都算出来是 "ModAssets"），只拼相对路径会让后一个备份盖掉前一个 ——
+            # 那等于"备份了但没备份"，回滚时才发现只剩一份。
             where = None
-            for root in (MOD_DIR, MOD_PROJECT, REPO):
+            for root_tag, root in (("game", MOD_DIR), ("proj", MOD_PROJECT), ("repo", REPO)):
                 if root is None:
                     continue
                 try:
-                    where = str(dst.parent.relative_to(root)).replace(os.sep, "_")
+                    rel = str(dst.parent.relative_to(root)).replace(os.sep, "_")
+                    where = root_tag + ("_" + rel if rel else "")
                     break
                 except ValueError:
                     continue
