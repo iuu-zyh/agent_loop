@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 死者判定的顺序（DeadJudgeCore.IsDead）单测。
+       判错的表现是"活人被说成已故"（12-12 用户报障）或"死者还能收信"，
+       两种都不报错 —— 所以把四个布尔的所有组合都钉一遍。
+       接线（UnitSnapshot.IsDead 真的按这个顺序取四个判据）由
+       tests/test_dead_judge_contract.py 锁。 -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>DeadJudgeCoreTests</AssemblyName>
+    <RootNamespace>AgentLoopBridge.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>CS1587</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\game\DeadJudgeCore.cs" />
+  </ItemGroup>
+
+</Project>

@@ -782,8 +782,29 @@ namespace AgentLoopBridge
                 //   两个不同 N = 真的被调了两次（那才需要查为什么重复派发）。
                 P("[AgentLoopBridge] IntoWorld 处理器第 " + entrySeq + " 次进入"
                   + "（同一 N 出现两次 = 一次调用两行；两个不同 N = 真的调了两次）");
+                // 换存档后立刻重拉通讯录镜像/会话索引/隐藏名单：ContactStore 是静态缓存，
+                // 不重拉就会把**上一个存档**的手动好友继续喂给候选集与 NPC 面板按钮状态。
+                //
+                // ★ 顺序即正确性（10-18）★ 先**整表作废**、再重拉：
+                //   ① 作废（`ContactDuty.ResetForWorld`）：这些名字全部属于刚离开的那个世界；
+                //      "等回包覆盖"不够 —— 回包回来之前面板会先把它们渲染出来
+                //      （`ContactPresenter.Show()` 第 ③ 步"先把 Store 里已有的镜像并进来"），
+                //      玩家在新档里就看到上一个档的好友（这正是用户报的那个症状）。
+                //   ② 重拉：即使旧档的回包**跨档迟到**（面板刚开过 / 连接正在更替），C# 也会按
+                //      回包自带的 `world_id` 判废（`ContactDuty.WorldMatches`）。
+                //
+                // ★★ 12-12：作废必须排在 `FillWorldIdentity` **之前** ★★
+                //   `ResetForWorld` 会把回包判废基准 `_expectedWorld` 一并清空，而
+                //   `WorldMatches` 对空基准是 fail-closed ⇒ 基准若在宣告**之后**被抹掉，
+                //   本次进世界发起的四条重拉（名单/会话索引/隐藏/关系层快照）**整局都被判废**，
+                //   一个字节都写不进镜像。表现（12-12 真机日志钉死，见
+                //   docs/journal/2026-12-12-通讯录关系与死亡判定/）：「临时」页永远显示
+                //   "加载中"、手动好友与已故层整局不出现，且因为 `_mirrorWorld` 也是空串、
+                //   两者"相等"，连「尚未取得存档身份」的提示都不会出。
+                try { ContactDuty.ResetForWorld(); }
+                catch (Exception rce) { P("[AgentLoopBridge] 换存档后作废通讯录镜像失败: " + rce.Message); }
                 JObject p = new JObject();
-                FillWorldIdentity(p, true, true);   // 进世界：三态 + 清基准（唯一会清基准的场合）
+                FillWorldIdentity(p, true, true);   // 进世界：三态 + 宣告本世界基准（读不到才清）
                 bool sent = SendWorldFrame("load_happened", p);
                 P("[AgentLoopBridge] load_happened " + (sent ? "已发送" : "未连接 → 已排队")
                   + "（世界重载，未固化增量作废）world=" + (string)p["world_id"]
@@ -807,19 +828,7 @@ namespace AgentLoopBridge
                 //   —— 同一个存档同一批队友时签名不变 ⇒ 永远不重刷 ⇒ 描述退回配置表那句静态话。
                 //   复位后下一次心跳必定重刷一遍。放在 DramaGate 收口之后：它更便宜，且与窗口无关。
                 try { TeamTool.ResetTickState(); } catch { }
-                // 换存档后立刻重拉通讯录镜像/会话索引/隐藏名单：ContactStore 是静态缓存，
-                // 不重拉就会把**上一个存档**的手动好友继续喂给候选集与 NPC 面板按钮状态。
-                //
-                // ★ 顺序即正确性（10-18）★ 先**整表作废**、再重拉：
-                //   ① 作废（`ContactDuty.ResetForWorld`）：这些名字全部属于刚离开的那个世界；
-                //      "等回包覆盖"不够 —— 回包回来之前面板会先把它们渲染出来
-                //      （`ContactPresenter.Show()` 第 ③ 步"先把 Store 里已有的镜像并进来"），
-                //      玩家在新档里就看到上一个档的好友（这正是用户报的那个症状）。
-                //   ② 重拉：即使旧档的回包**跨档迟到**（面板刚开过 / 连接正在更替），C# 也会按
-                //      回包自带的 `world_id` 判废（`ContactDuty.WorldMatches`）—— 所以下面那句
-                //      "同一连接按序处理 ⇒ 必然读到新名单"不再是唯一防线。
-                try { ContactDuty.ResetForWorld(); }
-                catch (Exception rce) { P("[AgentLoopBridge] 换存档后作废通讯录镜像失败: " + rce.Message); }
+                // 重拉四个镜像（整表作废已在入口最前面做完，见那里的顺序说明）。
                 try { ContactDuty.RequestManualContacts(); ContactDuty.RequestSessions(); ContactDuty.RequestHidden(); ContactDuty.RequestKnownContacts(); }
                 catch (Exception ce) { P("[AgentLoopBridge] 换存档后重拉通讯录失败: " + ce.Message); }
                 // 未读登记同理（10-18）：红点/横幅记的是**上一个世界**的传音，在新档里毫无意义

@@ -728,18 +728,21 @@ namespace AgentLoopBridge
                 if (string.IsNullOrEmpty(name)) continue;
                 if (name == me) continue;                                  // 防御：账本不该有自己
                 if (_contacts.Exists(c => c != null && c.Name == name)) continue;   // 关系层/手动层优先
+                // 精确身份：只从「我曾握着真身」的登记表取（点开对话/加好友那一刻写的）。
+                // 取不到就留空 —— **绝不按名猜一个写进来**（`UnitLookup` 文件头那次
+                // "把别人的档案端给模型"的事故，就是猜出来的 id 被当权威用了）。
+                string heardId = null;
+                try { heardId = UnitIdRegistry.IdOf(name); } catch { }
                 // 死者不进「临时」：他没法再说话，留着只会让人点开一个空窗
-                // （`IsDead` 是既有判据，与候选集/收件人判定同源）。
-                try { if (UnitSnapshot.IsDead("", name)) continue; } catch { }
+                // （`IsDead` 是既有判据，与候选集/收件人判定同源）。有精确 id 就走 O(1) 那条，
+                // 没有才落到按名（`IsDead` 内部会先看还有没有同名活人，不会把活人误判成死者）。
+                try { if (UnitSnapshot.IsDead(heardId, name)) continue; } catch { }
 
                 var e = new ContactEntry
                 {
                     Name = name,
                     HeardOnly = true,
-                    // 精确身份：只从「我曾握着真身」的登记表取（点开对话/加好友那一刻写的）。
-                    // 取不到就留空 —— **绝不按名猜一个写进来**（`UnitLookup` 文件头那次
-                    // "把别人的档案端给模型"的事故，就是猜出来的 id 被当权威用了）。
-                    UnitId = UnitIdRegistry.IdOf(name),
+                    UnitId = heardId,
                 };
                 if (!string.IsNullOrEmpty(e.UnitId)) e.Exact = true;        // 登记表里的 = 精确
                 _contacts.Add(e);
@@ -2071,7 +2074,9 @@ namespace AgentLoopBridge
                 // `GetRelation(玩家)` 返回 None（真机确认），活体也解析不到。
                 if (e.Dead)
                 {
-                    string rel = ContactStore.KnownRelation(e.Name);
+                    // 快照里的关系标签是 NPC 簿口径（「玩家是他的什么」），行上要的是反过来的
+                    // （「他是我的什么」）—— 换算收在 `RelationLabelCore`，活人行与已故行同一口径。
+                    string rel = RelationLabelCore.CounterpartCn(ContactStore.KnownRelation(e.Name));
                     string s = "已故";
                     if (!string.IsNullOrEmpty(rel)) s += " · " + rel;
                     if (!string.IsNullOrEmpty(e.DeathNote)) s += " · " + e.DeathNote;
@@ -2096,8 +2101,12 @@ namespace AgentLoopBridge
                     var player = g.world.playerUnit;
                     if (player != null)
                     {
+                        // ★ 方向（12-12 用户报障：我是他师父，他那一行却写「师傅」）★
+                        // `ud` 是**这位 NPC 的**关系簿，`GetRelation(player)` 回答的是「玩家是他的什么」；
+                        // 这一行要回答的是「他是我的什么」⇒ 有方向的关系必须翻面（师傅↔徒弟、
+                        // 父母↔子女、义父母↔义子女），对称关系原样。口径与已故行同源（见上面那处）。
                         string relEn = ud.relationData.GetRelation(player).ToString();
-                        string relCn = UnitSnapshot.RelationCn(relEn);
+                        string relCn = RelationLabelCore.CounterpartCn(UnitSnapshot.RelationCn(relEn));
                         int intim = ud.relationData.GetIntim(player);
                         if (intim < 0)
                             relPart = "仇敌 " + intim;   // 仇人簿来源（负好感）

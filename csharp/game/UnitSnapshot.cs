@@ -2556,14 +2556,85 @@ namespace AgentLoopBridge
         }
 
         /// <summary>
-        /// 死者判定（布尔轻封装）：unit_id 精准 O(1) / 按名遍历兜底（同 <see cref="FindDead"/>）。
-        /// 消费方：传音不回复（ChatPresenter 收件人判定）、自主交互剔除（NpcInitiativeMonitor）。
-        /// 活人绝不命中（账本键是死者 ID 集合）——高频路径（候选剔除）成本可忽略。
+        /// 死者判定：**活人优先**（12-12 修）。判定顺序收在纯核 <see cref="DeadJudgeCore"/>，
+        /// 这里只负责把四个判据现读出来：
+        ///   ① 精确身份此刻解析得到活体 ⇒ **不是死者**（账本一律不看）；
+        ///   ② 世上还有叫这个名字的活人 ⇒ **不是死者**（账本一律不看）——
+        ///      账本命中只说明"引擎给这个人记过一笔死亡"，不等于"他此刻不在世上"：
+        ///      账本属于存档数据、与当前世界容器可能不同步，登记表给的 id 也可能是陈旧的。
+        ///      宁可少报一次死亡，不可把活人说成已故（12-12 用户报障）。
+        ///   ③ 精确身份在死亡账本里 ⇒ 是死者；
+        ///   ④ 账本里有这个名字 ⇒ 是死者。
+        /// 每次判死都留一行证据日志（哪条路命中、账本 id / 账本名），下次再出现能直接定位。
+        /// 消费方：传音不回复（ChatPresenter 收件人判定）、自主交互剔除（NpcInitiativeMonitor）、
+        ///         通讯录已故行 / 「临时」页剔除。
         /// </summary>
         public static bool IsDead(string unitId, string name)
         {
-            object dieData, unitDieData; string foundId;
-            return FindDead(unitId, name, out dieData, out unitDieData, out foundId);
+            object dieData = null, unitDieData = null; string foundId = "";
+            bool aliveById = AliveById(unitId);
+            bool aliveByName = !aliveById && AliveByName(name);
+            bool ledgerHasId = false, ledgerHasName = false;
+            if (!aliveById && !aliveByName)
+            {
+                // 账本定位**只走 `FindDead`**（第三套定位逻辑 = 三处漂移）：`name` 传空 = 只按 id 查，
+                // 不让它顺手按名兜底 —— 两条路分开，命中哪条才如实记进日志。
+                ledgerHasId = !string.IsNullOrEmpty(unitId)
+                              && FindDead(unitId, null, out dieData, out unitDieData, out foundId);
+                if (!ledgerHasId)
+                    ledgerHasName = FindDead(null, name, out dieData, out unitDieData, out foundId);
+            }
+            bool dead = DeadJudgeCore.IsDead(aliveById, aliveByName, ledgerHasId, ledgerHasName);
+            if (dead)
+            {
+                try
+                {
+                    ModMain.P("[UnitSnapshot] 判定已故：" + (ledgerHasId ? "精确 id" : "按名")
+                              + " 命中死亡账本（查询 id=" + (unitId ?? "") + " 名字=" + (name ?? "")
+                              + " 账本 id=" + foundId + " 账本名=" + DeadName(dieData)
+                              + "）—— 此刻世界里按 id 与按名都找不到活体");
+                }
+                catch { }
+            }
+            return dead;
+        }
+
+        /// <summary>精确身份此刻是不是活体（`GetUnit` 对查不到的串会**按名兜底**，必须回验 unitID）。</summary>
+        private static bool AliveById(string unitId)
+        {
+            if (string.IsNullOrEmpty(unitId)) return false;
+            try
+            {
+                var u = g.world.unit.GetUnit(unitId);
+                if (u == null) return false;
+                string got = null;
+                try { got = u.data.unitData.unitID; } catch { }
+                return !string.IsNullOrEmpty(got) && got == unitId;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>世上还有没有叫这个名字的**活人**（全图扫一次；只在 id 判不出时走）。</summary>
+        private static bool AliveByName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            try
+            {
+                var units = g.world.unit.GetUnits(true);
+                var dyn = (dynamic)units;
+                int cnt = (int)dyn.Count;
+                for (int i = 0; i < cnt; i++)
+                {
+                    WorldUnitBase u = null;
+                    try { u = dyn[i]; } catch { continue; }
+                    if (u == null) continue;
+                    string nm = null;
+                    try { nm = u.data.unitData.propertyData.GetName(); } catch { }
+                    if (!string.IsNullOrEmpty(nm) && nm == name) return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         /// <summary>死者「殁于X年X月」短语；非死者 / 取不到时间 → 空串。

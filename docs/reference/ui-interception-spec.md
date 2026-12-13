@@ -311,7 +311,29 @@ RenderTexture 是重资源，逐行直渲会卡：**懒渲染**（只渲实际�
 
 `NpcPanelAddContact`（Harmony 注入，切换语义"加好友/移除好友"）→ `ToggleManualContact` → `add/remove_contact` RPC（真相在 `contacts.json`）→ 回包重拉镜像重渲；`IsManualContact/ManualContactNames` 对外（后者供主动开口候选④）。
 
-### 7.7 AB 化（代码接线已完成，ab 打包待拷）
+### 7.7 关系标签的方向（12-12 修，勿回退成直读）
+
+行副标题的关系读的是**这位 NPC 自己的关系簿**（`ud.relationData.GetRelation(player)`），
+而引擎口径是「`GetRelation(对方)` = **对方是我的什么**」⇒ 拿到的是「玩家是他的什么」。
+原样 `RelationCn` 贴到这位 NPC 的行上，人称就是反的（玩家是他师父，行上写「师傅」）。
+
+现口径：读数不变，**渲染时过一遍 `RelationLabelCore.CounterpartCn`**（师傅↔徒弟、父母↔子女、
+义父母↔义子女；道侣/情人/结义/兄弟姐妹对称，原样）。`known.json` 里存的关系标签**仍是 NPC 簿口径**
+（已故行唯一来源），翻面同样发生在渲染侧 —— 写侧一改，老快照里已死的人会被翻两次。
+纯核在 `csharp/game/RelationLabelCore.cs`，单测 `RelationLabelCoreTests`。
+
+### 7.8 「临时」页与「已故」层的加载态
+
+- 「临时」页（说过话但非好友、非关系）的空态文案分两支：`ContactStore.HeardLoaded`
+  （`list_sessions` 的**有效回包**置真）为假时显示「加载中…」，为真才说「还没有临时传音」。
+- 「已故」层（`MergeDeadIntoContacts`）要求 `ContactStore.KnownLoaded`（`list_known_contacts` 有效回包），
+  否则整层不补 —— 死者会从名单里消失。
+- 两者都吃同一个前提：**进世界后那次重拉必须写进镜像**。`ContactDuty.ResetForWorld()` 会清掉回包判废
+  基准 `_expectedWorld`，所以它必须排在 `FillWorldIdentity` **之前**（`ModMain.OnIntoWorldEvent`）；
+  反过来则本次进世界的四条重拉整局被判废，而 `_mirrorWorld` 同为空串 ⇒ 连「尚未取得存档身份」的提示
+  都不会出，只剩「临时页一直加载中 / 手动好友与已故行整局不出现」（12-12 真机事故）。
+
+### 7.9 AB 化（代码接线已完成，ab 打包待拷）
 
 当前预制体（UIContactAi.prefab）已生成未打包且已对齐 `ContactUiBuilder` 现状（自检+补齐完成：UnreadBanner 子树、Avatar 圆形 Mask+Portrait 子节点、ContactScroll m_Viewport 接线）。五步进展：① 预制体自检 ✅ ② 打包 ✅规则确认——`CreateAssetBundleEditor`（游戏工程/打包/生成AB）自动打包 Resources 下全部预制件，**无需加 ContactBundle 段**，产出 `uicontactai.ab` 拷入 `ModRes\AssetBundle\ab\ui\` 即可（待执行）③ `AbContactPanel` ✅——**常驻宿主形态**：Init 时 `g.res.Load<GameObject>("UI/UIContactAi")`（官方 Example 实证的 AB 加载口子）→ Instantiate 挂宿主 → CollectRefs 16 条路径 → 挂常驻 `ContactPresenter`；不照抄 AbChatPanel 的按次 OpenUI 模式，因 ContactPresenter 的未读三分流/F10 轮询/横幅计时/立绘懒渲染队列/加好友回调都是常驻职责，按次开关即销毁会全断；关键节点缺失或加载失败→记日志拒绝装配，**无代码版回退** ④ `ContactPanelOpener` 无需改动——它只认 `ContactPresenterInstance`，装配后引用照旧 ⑤ `ModMain` ✅——AB 构建停建代码版树，改走 `AbContactPanel.TryCreate`。完成后换样式 = 改预制件 → 点「生成AB」→ 拷 ab（不再动 C#）。
 
