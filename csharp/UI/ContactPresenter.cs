@@ -329,6 +329,7 @@ namespace AgentLoopBridge
             //   队列空即早退，且面板打开时能多推进几张、让头像更快铺满。
             PortraitCache.PumpLoad();
             ApplyPendingAvatars();
+            ContactPortraitWarmup.Pump();   // 通讯录立绘预热（串行，一帧一步）
 
             // 未读横幅自动隐藏
             if (_bannerUntil > 0f && Time.unscaledTime > _bannerUntil)
@@ -458,10 +459,36 @@ namespace AgentLoopBridge
             MergeHeardIntoContacts();     // 第三层：说过话的人（「临时」页；不需要 RPC 往返）
             RecomputeRecency();
             RenderCurrent();
+            // 立绘预热：把**还缺脸**的人逐个走一次原生立绘 API（串行，一帧一步，上限 8 人）。
+            // 为什么必须在这里做：`PortraitCache` 的 PNG 只在「单聊开窗」和「群聊预热」时产生，
+            // 而通讯录覆盖「全部关系」—— 从没聊过的人永远排不进那两个来源，症状就是
+            // 「点进对话窗有头像，通讯录里却是占位圆」。在 RenderCurrent 之后启动：`_contacts`
+            // 已排好序，预热按可见顺序取人。
+            try
+            {
+                var missing = new List<KeyValuePair<string, WorldUnitBase>>();
+                for (int i = 0; i < _contacts.Count && missing.Count < 8; i++)
+                {
+                    var e = _contacts[i];
+                    if (e == null || e.Unit == null || e.Dead) continue;   // 死者没有活体，渲不出
+                    // 「已有脸就跳过」在 `Start` 里做（那边同时查内存 sprite 与盘上快照），
+                    // 这里不重复判 —— 两处判据漂移会让"谁该渲"出现两个答案。
+                    missing.Add(new KeyValuePair<string, WorldUnitBase>(e.Name, e.Unit));
+                }
+                if (missing.Count > 0)
+                {
+                    ContactPortraitWarmup.EnsureSlot(_refs.Window);
+                    ContactPortraitWarmup.Start(missing);
+                }
+            }
+            catch (System.Exception we) { ModMain.P("[ContactPresenter] 立绘预热启动失败: " + we.Message); }
         }
 
         public void Hide()
         {
+            // 预热必须随面板一起停：它持有离屏渲染槽，且「错脸静默固化」的代价是永久的
+            // （关面板后继续渲，捕获回来时面板已经换了人）。关窗即撤队。
+            try { ContactPortraitWarmup.Stop(); } catch { }
             _isOpen = false;
             // 退出选择模式：关面板 = 放弃这次操作（下次打开从干净状态开始，不留半截选中，
             // 也不留"确认键还武装着"的两段确认态）

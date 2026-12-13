@@ -277,6 +277,51 @@ def test_cache_module_keeps_the_documented_dir_fallback():
     assert "persistentDataPath" in body, "Dir() 丢了游戏可写目录兜底"
 
 
+# ---------------------------------------------------------------------------
+# 通讯录立绘预热（12-13 从 PR 引入）—— 缺脸的人在开面板时逐个补上
+# ---------------------------------------------------------------------------
+
+CONTACTWARM = ROOT / "csharp/UI/ContactPortraitWarmup.cs"
+
+
+def test_contact_warmup_is_wired_on_all_three_points():
+    """三个接线点缺一个，预热要么不跑、要么关窗后还在飞。
+
+    · `Pump()`   —— 每帧推进一步（少了它队列永远不动）；
+    · `Start()`  —— 开面板时排队（少了它永远是占位圆）；
+    · `Stop()`   —— 关面板时撤队（少了它捕获回来时面板已经换人 ⇒ **错脸静默固化在盘上**）。
+    """
+    assert CONTACTWARM.is_file(), "ContactPortraitWarmup.cs 没了"
+    assert "ContactPortraitWarmup.Pump()" in PRESENTER_SRC, "Update 里没有推进预热队列"
+    assert "ContactPortraitWarmup.Start(" in PRESENTER_SRC, "开面板时没有排队预热"
+    assert "ContactPortraitWarmup.Stop(" in PRESENTER_SRC, "关面板时没有撤队（会固化错脸）"
+
+
+def test_contact_warmup_stops_when_panel_hides():
+    """`Stop()` 必须在 `Hide()` 里 —— 关窗后继续渲，捕获回来时人已经换了。"""
+    body = _body(PRESENTER_SRC, "public void Hide()")
+    assert "ContactPortraitWarmup.Stop(" in body, (
+        "Hide() 里没有 Stop() —— 关面板后预热还在飞，捕获结果会存成别人的脸"
+    )
+
+
+def test_contact_warmup_uses_its_own_offscreen_slot():
+    """通讯录预热必须用**自己的**离屏槽位，不借对话窗/群聊的那一个。
+
+    借用就要和三路预热互斥撤队（错脸风险相同，但没有"谁先谁后"的可靠信号）。
+    """
+    src = CONTACTWARM.read_text(encoding="utf-8")
+    assert "EnsureSlot" in src, "没有自建离屏槽位"
+    assert "RawImage" in src, "槽位不是 RawImage"
+
+
+def test_contact_warmup_is_serial():
+    """同一时刻只让一个人在飞 —— 否则 A 的捕获任务到期读到 B 的渲染结果。"""
+    src = CONTACTWARM.read_text(encoding="utf-8")
+    assert "_waiting" in src, "没有「在飞」标记，无法串行化"
+    assert "_cur" in src, "没有当前处理对象"
+
+
 if __name__ == "__main__":
     import sys
 
