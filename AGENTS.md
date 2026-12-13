@@ -29,9 +29,16 @@
 3. **收尾有一张 16 项的强制清单**，见 [`DEV_RULES.md`](docs/DEV_RULES.md) §十二。
    缺一项不算做完了 —— 尤其是「没验证的必须说明」那一条。
 
-4. **改了 C# 要拷到三处并重启游戏**，否则改了没反应：
-   游戏 `ModCode/dll/`、编辑器 `ModCode/dll/`、编辑器 `ModMain/bin/Release/`。
-   三处 md5 必须一致。见 [`DEV_RULES.md`](docs/DEV_RULES.md) §四。
+4. **部署要铺五个落点**（两个产物 × 两套落点），统一走脚本：
+   `python3 scripts/dev/deploy_runtime.py --check` 看差异，去掉 `--check` 铺齐。
+   exe：游戏 `ModAssets/` + 编辑器 `ModAssets/`；
+   dll：游戏 `ModCode/dll/` + 编辑器 `ModCode/dll/` + 编辑器 `ModMain/bin/Release/`。
+   **五个 md5 全部一致**才算部署完。见 [`DEV_RULES.md`](docs/DEV_RULES.md) §四。
+
+   编辑器的两处是**给玩家的**（「导出模组」打包上传工坊的内容），不是给你自己的。
+   只更新游戏目录时，本机怎么测都是通的，**只有玩家拿到的是旧版**，不报错也不崩——
+   12-13 实证：编辑器工程那份 exe 停在 12-05，落后 8 天而游戏内一切正常。
+   改了 C# 还要重启游戏，否则改了没反应。
 
    **部署命令跑完就结束，不要再验证。** 不要解包 exe 查 code object、不要
    `strings` 查 DLL 符号、不要重跑 `--check` 确认、不要抽查时间戳。

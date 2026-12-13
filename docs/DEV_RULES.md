@@ -132,22 +132,33 @@ python3 scripts/dev/run_tests_for.py --probe --probe-files tests/test_new.py  # 
 dotnet build csharp\AgentLoopBridge.csproj -c Release
 ```
 
-### 部署：三个位置
+### 部署：五个位置（两个产物 × 两套落点）
 
-```powershell
-$src = "F:\agent_loop\csharp\bin\Release\MOD_Jgmg5L.dll"
-Copy-Item $src "E:\SteamLibrary\steamapps\common\鬼谷八荒\ModExportData\Mod_Jgmg5L\ModCode\dll\MOD_Jgmg5L.dll" -Force
-Copy-Item $src "F:\mod\ModProject_Jgmg5L\ModProject\ModCode\dll\MOD_Jgmg5L.dll" -Force
-Copy-Item $src "F:\mod\ModProject_Jgmg5L\ModProject\ModCode\ModMain\bin\Release\MOD_Jgmg5L.dll" -Force
+**统一走脚本**，不要手抄 `Copy-Item`：
+
+```bash
+python3 scripts/dev/deploy_runtime.py --check      # 先看哪些落点旧了
+python3 scripts/dev/deploy_runtime.py --tag <用途>  # 全部铺齐
 ```
 
-| 位置 | 谁用 |
-|---|---|
-| 游戏目录 `ModCode/dll/` | 运行时加载的那份 |
-| 编辑器 `ModCode/dll/` | 编辑器导出时打包的那份 |
-| 编辑器 `ModMain/bin/Release/` | 编辑器工程编译输出 |
+| 产物 | 落点 | 谁用 |
+|---|---|---|
+| `AgentLoopServer.exe` | 游戏目录 `ModAssets/` | 本机运行时跑的那份 |
+| `AgentLoopServer.exe` | 编辑器 `ModAssets/` | **「导出模组」打进工坊包的那份** |
+| `MOD_Jgmg5L.dll` | 游戏目录 `ModCode/dll/` | 运行时加载的那份 |
+| `MOD_Jgmg5L.dll` | 编辑器 `ModCode/dll/` | 编辑器导出时打包的那份 |
+| `MOD_Jgmg5L.dll` | 编辑器 `ModMain/bin/Release/` | 编辑器工程编译输出 |
 
-三处必须 md5 一致，收尾报告写 md5。改了 C# 必须重启游戏。
+全部必须 md5 一致，收尾报告写 md5。改了 C# 必须重启游戏。
+
+> ★ **编辑器工程那两个落点是给玩家的，不是给你自己的** ★
+> 只更新游戏目录时，游戏里怎么测都是通的，**只有玩家拿到的是旧版** —— 不报错、不崩、
+> 任何单测都发现不了。12-13 实证：编辑器工程那份 exe 停在 12-05，落后 8 天，而游戏内一切正常。
+> 所以 `--check` 必须看到**五个落点全部一致**才算部署完成。
+
+> 旧件备份由脚本统一放到 `<构建目录>/deploy_backups/`，**不要手工备份到目标目录旁边**：
+> `ModAssets/` 与 `ModCode/dll/` 都是「导出模组」原样带走的槽位，备份会被打进工坊包
+> （曾在那里攒过 5 个 18MB 旧 exe + 7 个旧 dll）。
 
 ### 部署完就结束
 
@@ -382,7 +393,7 @@ Python 的判据是 exe 时间戳，或日志里新增的字段 / 文案。
 | 11 | **重采快照** | 动过文件结构（增删改名）就必须 `run_tests_for.py --probe` |
 | 12 | **全量测试** | `pytest tests/ -q` 全绿 + `run_csharp_tests.py` 全绿 |
 | 13 | **链接校验** | 移动过文档就跑一遍相对链接检查，**0 断链** |
-| 14 | **构建部署** | `dotnet build -c Release` 0 错误 → 拷三处 → **三处 md5 一致**。**部署完即结束** |
+| 14 | **构建部署** | `dotnet build -c Release` 0 错误 → `deploy_runtime.py` 铺齐 → **五个落点 md5 一致**。**部署完即结束** |
 | 15 | **git 提交与推送** | 一功能一提交，信息写「为什么」；推送前 `check_no_secrets.py` 必须 0 命中（12.5） |
 | 16 | **报告** | 改了什么 / 验证到哪 / **没验证的是什么** / 下一步要他做什么 |
 

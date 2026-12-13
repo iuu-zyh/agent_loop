@@ -222,7 +222,7 @@ def _deploy_runtime():
 def test_deploy_defaults_to_nuitka_artifact():
     """默认部署源必须是 Nuitka 发行档 —— 否则工具会默默把自测档铺上线。"""
     dr = _deploy_runtime()
-    assert dr.ITEMS["exe"][0] == dr.EXE_NUITKA
+    assert dr.ITEMS["exe"]["src"] == dr.EXE_NUITKA
     assert dr.EXE_NUITKA != dr.EXE_PYINSTALLER
 
 
@@ -259,7 +259,7 @@ def test_deploy_gate_blocks_write_while_process_running(tmp_path, monkeypatch, c
     dst.parent.mkdir()
     dst.write_bytes(b"OLD-RUNNING")
 
-    monkeypatch.setitem(dr.ITEMS, "exe", (src, dst, "AgentLoopServer"))
+    monkeypatch.setitem(dr.ITEMS, "exe", {"src": src, "targets": [dst], "proc": "AgentLoopServer"})
     monkeypatch.setattr(dr, "running", lambda names: {"AgentLoopServer": ["4242"]})
 
     assert dr.deploy("exe", "t", force=False, dry=False) is False
@@ -277,7 +277,7 @@ def test_deploy_gate_releases_when_no_process(monkeypatch, tmp_path):
     dst.parent.mkdir()
     dst.write_bytes(b"OLD")
 
-    monkeypatch.setitem(dr.ITEMS, "exe", (src, dst, "AgentLoopServer"))
+    monkeypatch.setitem(dr.ITEMS, "exe", {"src": src, "targets": [dst], "proc": "AgentLoopServer"})
     monkeypatch.setattr(dr, "running", lambda names: {})
 
     assert dr.deploy("exe", "t", force=False, dry=False) is True
@@ -352,3 +352,60 @@ def test_leak_scan_exe_notice_branches_on_real_backend(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "是 PyInstaller 产物" not in out, "对着 Nuitka 产物报了 PyInstaller"
     assert "Nuitka 产物" in out, "没报出真实的发行档后端"
+
+
+# --------------------------------------------------------------------------
+# ⑤ 部署落点：**每个产物都要铺「本机运行」和「导出源」两套**
+#     12-13 实证：游戏目录那份一直在更新，编辑器工程那份停在 12-05，落后 8 天。
+#     游戏里怎么测都是通的，**只有玩家拿到的是旧版**，不报错、不崩、单测发现不了。
+# --------------------------------------------------------------------------
+
+def test_deploy_covers_editor_project_export_source():
+    """exe 与 dll 的落点都必须包含**编辑器工程的导出源**。
+
+    两套落点服务两批人：游戏目录那份让你本机跑起来，编辑器工程那份是「导出模组」
+    打进工坊包的内容。少一套 = 本机好、玩家旧。
+    """
+    dr = _deploy_runtime()
+    for key in ("exe", "dll"):
+        targets = dr.ITEMS[key]["targets"]
+        assert any("ModExportData" in str(t) for t in targets), f"{key} 没铺游戏运行目录"
+        if dr.MOD_PROJECT is None:
+            # 非作者机：没装编辑器工程，只铺游戏目录是对的（不强迫每个开发者都有工程）
+            continue
+        assert any("ModProject" in str(t) for t in targets), \
+            f"{key} 没铺编辑器工程（导出工坊包的源头）—— 玩家会拿到旧版"
+        assert len(targets) >= 2, f"{key} 只有 {len(targets)} 个落点 —— 少了导出源那套"
+
+
+def test_deploy_dll_covers_all_three_editor_slots():
+    """DLL 在编辑器工程里有两处（ModCode/dll + ModMain/bin/Release），两处都要铺。
+
+    只铺一处的后果：编辑器重新编译时用旧引用，导出时打进旧 DLL。
+    """
+    dr = _deploy_runtime()
+    if dr.MOD_PROJECT is None:
+        pytest.skip("非作者机：没有模组编辑器工程")
+    dll_targets = [str(t) for t in dr.ITEMS["dll"]["targets"]]
+    assert any(t.endswith("ModCode/dll/MOD_Jgmg5L.dll") for t in dll_targets), "缺编辑器 ModCode/dll"
+    assert any("ModMain/bin/Release" in t for t in dll_targets), "缺编辑器 ModMain/bin/Release"
+
+
+def test_deploy_backup_never_lands_in_export_paths():
+    """旧件备份必须落在**导出路径之外** —— 否则备份会被打进工坊包。
+
+    历史上 `ModAssets/` 与 `ModCode/dll/` 里攒过 5 个 18MB 旧 exe + 7 个旧 dll，
+    因为备份就写在目标文件旁边，而那两个目录是「导出模组」原样带走的槽位。
+    """
+    dr = _deploy_runtime()
+    bak = str(dr.BACKUP_DIR)
+    assert "ModAssets" not in bak, f"备份目录在 ModAssets 里（会被导出）：{bak}"
+    assert "ModCode" not in bak, f"备份目录在 ModCode 里（会被导出）：{bak}"
+    assert "ModProject" not in bak, f"备份目录在编辑器工程里（会被导出）：{bak}"
+
+
+def test_deploy_check_lists_every_target():
+    """`--check` 是收尾核对工具，必须把**每个落点**都列出来（只列一处就核不出漏铺）。"""
+    src = _text(ROOT / "scripts" / "dev" / "deploy_runtime.py")
+    assert "for dst in targets" in src, "--check 没有遍历全部落点"
+    assert "已经一致" in src, "没打印「已经一致」就无法一眼看出哪处旧了"

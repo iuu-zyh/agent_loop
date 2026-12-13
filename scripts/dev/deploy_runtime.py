@@ -29,10 +29,22 @@
   ② 进程活着时换件 ⇒ **跑着的实例与盘上的产物不是同一个东西**，
      下次重启行为突变，排障时必被误导成"改了代码却没生效"（或反之）。
 
-两个产物、两个进程
+两个产物、**两套落点**
 ------------------------------------------------------------------------------------
-    ModAssets/AgentLoopServer.exe   ← <构建目录>/pybuild/dist/    被 AgentLoopServer.exe 读
-    ModCode/dll/MOD_Jgmg5L.dll      ← csharp/bin/<配置>/          被游戏进程读
+    ModAssets/AgentLoopServer.exe   ← <构建目录>/nuitka（发行档）或 pybuild/dist（自测档）
+    ModCode/dll/MOD_Jgmg5L.dll      ← csharp/bin/Release/
+
+每个产物都要铺**两套落点**，少一套都会出"本机好、玩家旧"：
+
+    exe : <游戏>/ModExportData/Mod_Jgmg5L/ModAssets/    ← 本机运行的那份
+          <编辑器工程>/ModAssets/                        ← 「导出模组」打进工坊包的那份
+    dll : <游戏>/ModExportData/Mod_Jgmg5L/ModCode/dll/   ← 本机运行的那份
+          <编辑器工程>/ModCode/dll/                      ← 「导出模组」进包
+          <编辑器工程>/ModCode/ModMain/bin/Release/      ← 编辑器工程编译输出
+
+★ 为什么必须两套 ★ 只更新游戏目录时，游戏里怎么测都是通的，**只有玩家拿到的是旧版** ——
+不报错、不崩、任何单测都发现不了（12-13 实证：编辑器工程那份 exe 停在 12-05，落后 8 天）。
+`--check` 会一次列出所有落点的 md5 差异，收尾核对用它。
 
 **必须一起换**：C# 与 Python 的协议是成对的（例：`create_room` 只有新 exe 认）。
 只换一边的典型后果是"点了没反应/未知方法"，而且不报错。
@@ -124,15 +136,45 @@ def resolve_exe_src(requested: str) -> Path:
     return EXE_NUITKA          # 两个都没有 → 让 deploy() 报「源文件不存在」并给出提示
 
 
-#: 产物 → (源文件, 目标文件, 读它的进程名)
+def _guess_mod_project() -> "Path | None":
+    """模组编辑器工程目录（工坊包的**导出源**）。找不到 = 非作者机，只铺游戏目录。"""
+    for c in ("/mnt/f/mod/ModProject_Jgmg5L/ModProject",
+              "/mnt/d/mod/ModProject_Jgmg5L/ModProject",
+              "/mnt/e/mod/ModProject_Jgmg5L/ModProject"):
+        if Path(c).is_dir():
+            return Path(c)
+    return None
+
+
+MOD_PROJECT = _guess_mod_project()
+
+#: 产物 → 源文件 / **全部落点** / 读它的进程名。
+#:
+#: ★ 为什么是「多个落点」而不是一个 ★
+#: 游戏目录那份只管**本机跑起来**；编辑器工程里那份才是「导出模组」**打包上传工坊**的内容
+#: （`ModAssets/` 是官方保证原样带走的槽位，`ModCode/dll/` 同样进包 —— 见
+#: docs/release/PACKAGING.md）。只更新游戏目录时，本机测什么都是通的，只有**玩家拿到的是旧版**，
+#: 而且不会报错、不会被任何测试发现。exe 与 dll 都吃这一条。
 ITEMS = {
-    "exe": (EXE_NUITKA,
-            MOD_DIR / "ModAssets" / "AgentLoopServer.exe",
-            "AgentLoopServer"),
-    "dll": (REPO / "csharp" / "bin" / "Release" / "MOD_Jgmg5L.dll",
-            MOD_DIR / "ModCode" / "dll" / "MOD_Jgmg5L.dll",
-            "guigubahuang"),
+    "exe": {
+        "src": EXE_NUITKA,
+        "targets": [MOD_DIR / "ModAssets" / "AgentLoopServer.exe"]
+                   + ([MOD_PROJECT / "ModAssets" / "AgentLoopServer.exe"] if MOD_PROJECT else []),
+        "proc": "AgentLoopServer",
+    },
+    "dll": {
+        "src": REPO / "csharp" / "bin" / "Release" / "MOD_Jgmg5L.dll",
+        "targets": [MOD_DIR / "ModCode" / "dll" / "MOD_Jgmg5L.dll"]
+                   + ([MOD_PROJECT / "ModCode" / "dll" / "MOD_Jgmg5L.dll",
+                       MOD_PROJECT / "ModCode" / "ModMain" / "bin" / "Release" / "MOD_Jgmg5L.dll"]
+                      if MOD_PROJECT else []),
+        "proc": "guigubahuang",
+    },
 }
+
+#: 旧件备份集中放**仓库外**。绝不能留在目标目录旁边：那两个目录都是「导出模组」原样带走的
+#: 槽位，备份会跟着打进工坊包（历史上攒了 5 个 18MB 的旧 exe 躺在导出产物里）。
+BACKUP_DIR = BUILD_DIR / "deploy_backups"
 
 #: 查/停进程用的两个外部命令。WSL 里没有 PATH 上的 Windows 命令，只能走 /mnt/c 绝对路径；
 #: 直接在 Windows 侧跑时它们是 PATH 上的裸名。**两条都要真能找到**，否则 `running()` 只会
@@ -186,21 +228,18 @@ def backup_tag(tag: str) -> str:
 
 
 def deploy(key: str, tag: str, force: bool, dry: bool) -> bool:
-    src, dst, proc = ITEMS[key]
+    item = ITEMS[key]
+    src, targets, proc = item["src"], item["targets"], item["proc"]
     print(f"\n[{key}] {src}")
-    print(f"   → {dst}")
     if not src.is_file():
         print(f"  ✗ 源文件不存在（先构建）：{src}")
         return False
-    if not dst.parent.is_dir():
-        print(f"  ✗ 目标目录不存在（游戏没装 / 路径不对）：{dst.parent}")
+    missing = [d for d in targets if not d.parent.is_dir()]
+    if missing:
+        print(f"  ✗ 目标目录不存在（游戏没装 / 路径不对）：{missing[0].parent}")
         return False
 
     src_md5 = md5(src)
-    same = dst.is_file() and md5(dst) == src_md5
-    print(f"  源 md5={src_md5}  目标 md5={md5(dst) if dst.is_file() else '(无)'}"
-          + ("  ← 已经一致" if same else ""))
-
     live = running([proc])
     if live:
         msg = f"  ⚠ {proc} 正在运行（PID {','.join(live[proc])}）"
@@ -210,17 +249,38 @@ def deploy(key: str, tag: str, force: bool, dry: bool) -> bool:
             return False
         print(msg + " —— --force，硬来（换完之后**必须重启**它，否则读到的归档是错的）")
 
-    if dry or same:
-        return True
+    ok = True
+    for dst in targets:
+        same = dst.is_file() and md5(dst) == src_md5
+        print(f"   → {dst}")
+        print(f"     源 md5={src_md5}  目标 md5={md5(dst) if dst.is_file() else '(无)'}"
+              + ("  ← 已经一致" if same else ""))
+        if dry or same:
+            continue
 
-    if dst.is_file():
-        bak = dst.with_name(dst.name + ".bak_" + backup_tag(tag))
-        shutil.copy2(dst, bak)
-        print(f"  备份 → {bak.name}")
-    shutil.copy2(src, dst)
-    got = md5(dst)
-    ok = got == src_md5
-    print(f"  {'✓' if ok else '✗'} 已写入 md5={got}")
+        if dst.is_file():
+            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            # 备份名要能认出是**哪个落点**的旧件：同一个产物有多个落点，光靠时间戳会互相盖掉。
+            # 落点可能在游戏目录、编辑器工程或仓库三处之下，逐层往上找锚点，找不到就用绝对路径拼。
+            where = None
+            for root in (MOD_DIR, MOD_PROJECT, REPO):
+                if root is None:
+                    continue
+                try:
+                    where = str(dst.parent.relative_to(root)).replace(os.sep, "_")
+                    break
+                except ValueError:
+                    continue
+            if where is None:
+                where = re.sub(r"[^0-9A-Za-z]+", "_", str(dst.parent)).strip("_")
+            bak = BACKUP_DIR / (dst.name + "." + where + ".bak_" + backup_tag(tag))
+            shutil.copy2(dst, bak)
+            print(f"     备份 → {bak}")
+        shutil.copy2(src, dst)
+        got = md5(dst)
+        good = got == src_md5
+        print(f"     {'✓' if good else '✗'} 已写入 md5={got}")
+        ok = ok and good
     return ok
 
 
@@ -237,7 +297,7 @@ def main() -> None:
 
     if not args.only or args.only == "exe":
         src = resolve_exe_src(args.exe_src)
-        ITEMS["exe"] = (src, ITEMS["exe"][1], ITEMS["exe"][2])
+        ITEMS["exe"]["src"] = src
         if src.is_file():
             kind = exe_backend(src)
             if kind == "nuitka":
@@ -255,6 +315,10 @@ def main() -> None:
     keys = [args.only] if args.only else ["exe", "dll"]
     print(f"游戏目录：{GAME_ROOT}")
     print(f"构建目录：{BUILD_DIR}")
+    if MOD_PROJECT:
+        print(f"编辑器工程：{MOD_PROJECT}（导出工坊包的源头）")
+    else:
+        print("编辑器工程：未找到 —— 只铺游戏目录（**非作者机**，不需要它）")
 
     live = running(["AgentLoopServer", "guigubahuang"])
     for n, pids in live.items():
