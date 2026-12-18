@@ -363,7 +363,16 @@ namespace AgentLoopBridge
                           " BusyLabel=" + (refs.BusyLabel != null) +
                           " SystemLine=" + (refs.SystemTemplate != null) +
                           " Divider=" + (refs.DividerTemplate != null) +
-                          " StepGroup=" + (refs.StepGroupTemplate != null));
+                          " StepGroup=" + (refs.StepGroupTemplate != null) +
+                          " NoticeBtn=" + (refs.NoticeButton != null) +
+                          " ToolBtn=" + (refs.ToolButton != null) +
+                          " ToolPanel=" + (refs.ToolPanel != null) +
+                          " CompactEdit=" + (refs.CompactEditPanel != null) +
+                          " NewMsgBtn=" + (refs.NewMsgButton != null) +
+                          " MentionPick=" + (refs.MentionPick != null) +
+                          " AttachPreview=" + (refs.AttachPreview != null) +
+                          " ThinkGroup=" + (refs.ThinkGroupTemplate != null) +
+                          " SummaryGroup=" + (refs.SummaryGroupTemplate != null));
                 var rootGo = gameObject;
                 _window = rootGo.GetComponent<ChatWindow>() ?? rootGo.AddComponent<ChatWindow>();
                 _window.Init(refs);
@@ -653,6 +662,36 @@ namespace AgentLoopBridge
             r.StepGroupTemplate = FindGo(root, "BG/Templates/StepGroup");
             r.SystemTemplate = FindGo(root, "BG/Templates/SystemLine");
             r.DividerTemplate = FindGo(root, "BG/Templates/Divider");
+
+            // 12-15：以下节点全部迁入 UIChatAi.prefab（运行期只做绑定，不再现搭树）
+            r.ToolButton = FindGo(root, "BG/ToolBtn");
+            r.NoticeButton = FindGo(root, "BG/NoticeBtn");
+            r.ToolPanel = FindGo(root, "BG/ToolSidePanel");
+            r.ToolPanelClose = FindComp<Button>(root, "BG/ToolSidePanel/Head/Close");
+            r.ToolPanelScroll = FindComp<ScrollRect>(root, "BG/ToolSidePanel/Scroll");
+            r.ToolPanelContent = FindRt(root, "BG/ToolSidePanel/Scroll/Viewport/Content");
+            r.ToolRowTemplate = FindGo(root, "BG/ToolSidePanel/Templates/Row");
+            r.ToolGroupTemplate = FindGo(root, "BG/ToolSidePanel/Templates/Group");
+
+            r.CompactEditPanel = FindGo(root, "BG/CompactEditPanel");
+            r.CompactEditField = FindRt(root, "BG/CompactEditPanel/Field");
+            r.CompactEditInput = FindComp<InputField>(root, "BG/CompactEditPanel/Field/EditInput");
+            r.CompactEditStatus = FindComp<Text>(root, "BG/CompactEditPanel/Status");
+            r.CompactEditSend = FindComp<Button>(root, "BG/CompactEditPanel/Send");
+            r.CompactEditSendLabel = FindComp<Text>(root, "BG/CompactEditPanel/Send/Label");
+            r.CompactEditClose = FindComp<Button>(root, "BG/CompactEditPanel/Head/Close");
+
+            r.NewMsgButton = FindGo(root, "BG/Scroll/NewMsgBtn");
+            r.NewMsgButtonLabel = FindComp<Text>(root, "BG/Scroll/NewMsgBtn/Label");
+
+            r.MentionPick = FindGo(root, "BG/Input/MentionPick");
+            r.MentionRowTemplate = FindGo(root, "BG/Input/MentionPick/Row");
+
+            r.AttachPreview = FindGo(root, "BG/Input/AttachPreview");
+            r.AttachThumbTemplate = FindGo(root, "BG/Input/AttachPreview/Thumb");
+
+            r.ThinkGroupTemplate = FindGo(root, "BG/Templates/ThinkGroup");
+            r.SummaryGroupTemplate = FindGo(root, "BG/Templates/SummaryGroup");
             return r;
         }
 

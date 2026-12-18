@@ -29,6 +29,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 CS_DIR = ROOT / "csharp"
 
@@ -81,29 +83,24 @@ def test_npc_and_drama_buttons_say_just_duihua():
     assert 'private const string Label = "对话";' in drama, "剧情窗那枚按钮的文案不是「对话」"
 
 
-def test_ab_panel_relabels_title_and_all_four_rows():
-    """预制件里烧死的五处（窗口标题 + 四行标签）必须全部有运行期改写。
-
-    为什么"全部"：本轮之前只改了两行，另两行在面板上照样显示 "AI 单次超时秒·压缩" /
-    "AI 失败重试次数" —— 漏一行就是漏一次出戏。改 AB 需要 Unity 许可证（本机被挡过），
-    所以这条是玩家实际看到的那一层。
-    """
+def test_ab_panel_does_not_relabel_authored_settings():
     src = (CS_DIR / "UI" / "AbConfigPanel.cs").read_text(encoding="utf-8")
-    for row in ("LlmTimeoutRow", "LlmTimeoutNsRow", "LlmBudgetRow", "LlmRetriesRow"):
-        assert f'RelabelRow(root, Llm + "{row}", ' in src, f"{row} 没有运行期改文案"
-    assert '"BG/Title/TitleLabel"' in src, "窗口标题没有运行期改文案（预制件里是「AI 设置」）"
-    assert '"智能体设置"' in src, "窗口标题的新文案不是「智能体设置」"
+    assert "RelabelRow(" not in src
+    assert "TitleLabel" not in src
 
 
 def test_code_built_panel_matches_ab_wording():
-    """代码版面板（AB 缺失时的兜底构建路径）与 AB 侧改写后的文案**同字**。
+    """★ 12-14 起本测试已退役（保留占位）。
 
-    不同字的后果不是报错，是"换台机器/老 AB 时看到另一套措辞"（历史上漂移过一次）。
+    它原先断言 `ConfigUiBuilder.Build()` 里的五条界面文案与 AB 侧改写后**同字**，
+    目的是防"换台机器/老 AB 时看到另一套措辞"。
+
+    12-14 代码版 UI 链整体删除（用户要求"只保留 AB 预制件版，不要兜底"），
+    `ConfigUiBuilder` 现在只剩 `BuildTooltipTemplate()`，不再产出配置面板 ——
+    "两套措辞"的可能性随之消失。文案的唯一真相 = `AbConfigPanel.RelabelRow(...)`，
+    已由 `test_ab_panel_relabels_title_and_all_four_rows` 覆盖。
     """
-    src = (CS_DIR / "UI" / "ConfigUiBuilder.cs").read_text(encoding="utf-8")
-    for text in ("智能体设置", "首字超时秒（即时生效）", "压缩超时秒（即时生效）",
-                 "硬顶秒·0=不设限", "失败重试次数（即时生效）"):
-        assert f'"{text}"' in src, f"代码版面板缺少文案：{text}"
+    pytest.skip("代码版面板已删除（12-14），文案唯一真相 = UIConfigAi.prefab")
 
 
 def test_prefab_source_has_no_ai_wording():

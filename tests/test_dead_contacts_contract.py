@@ -84,11 +84,14 @@ def test_dead_layer_requires_snapshot_loaded():
 def test_dead_layer_is_merged_on_both_entry_points():
     """开面板 与 Store 变更 两条路径都要合并，漏一条就是"名单忽然少人"。"""
     src = _read("UI/ContactPresenter.cs")
-    show = _method_body(src, "private void ShowContact()") if "private void ShowContact()" in src \
-        else _method_body(src, "public void Show(")
+    show = _method_body(src, "private void RefreshAfterOpen()")
     changed = _method_body(src, "private void OnStoreChanged()")
-    assert "MergeDeadIntoContacts();" in show
-    assert "MergeDeadIntoContacts();" in changed
+    update = _method_body(src, "private void Update()")
+    assert "MergeDeadIntoContacts();" in _method_body(src, "private void MergeVisibleContacts()")
+    assert "MergeVisibleContacts();" in show
+    assert "_storeRefreshPending = true;" in changed
+    assert "else if (_openRefreshFrame < 0 && _storeRefreshPending)" in update
+    assert "MergeVisibleContacts();" in update
 
 
 def test_manual_dead_entries_are_marked_too():

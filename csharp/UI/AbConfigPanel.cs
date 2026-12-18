@@ -224,17 +224,6 @@ namespace AgentLoopBridge
                 ModMain.P("[AbConfigPanel] 提示词页可选节点：DeletePromptBtn=" +
                           (_refs.DeletePromptButton != null) +
                           " ResetPromptBtn=" + (_refs.ResetPromptButton != null));
-                EnsureScrollInputTarget(_refs);
-                // 「须知」入口（10-23）：设置窗标题栏 ✕ 左边一枚文字钮（运行时克隆，不动预制件）。
-                // 缺失不报错 —— 对话窗顶栏的 ⓘ/「须知」仍是另一个入口。
-                // ★ 走 UiRects.Of，不许 `Find(...) as RectTransform` ★：后者在本环境静默返回 null
-                //   （10-23 须知面板就栽在这，见 ChatUiBuilder.UiRects 的 docstring）。
-                try
-                {
-                    var titleRt = _refs.Window != null ? UiRects.Of(_refs.Window.Find("Title")) : null;
-                    NoticeButton.EnsureConfigButton(titleRt);
-                }
-                catch (Exception nb) { ModMain.P("[AbConfigPanel] 须知钮: " + nb.Message); }
                 _presenter = gameObject.GetComponent<ConfigPresenter>() ?? gameObject.AddComponent<ConfigPresenter>();
                 _presenter.Init(_refs, ChatGlobals.WsClientInstance);
                 if (_refs.Window != null) _refs.Window.gameObject.SetActive(false);  // 初始隐藏
@@ -248,47 +237,6 @@ namespace AgentLoopBridge
             }
         }
 
-        /// <summary>
-        /// 实机修复：给整页滚动区补一张「命中层」（滚轮/拖动进不来的元凶）。
-        ///
-        /// 症状：面板能开、`新增节点清单` 全 True、几何也对（Content 1014.7px / 视口 504px，
-        /// 有 510px 可滚），但**滚轮与拖动都没反应**，下半页配置永远看不到。
-        /// 原因：UGUI 的滚轮/拖动（IScrollHandler/IDragHandler）必须先**射线命中一个 Graphic**，
-        /// 再沿父级冒泡到 ScrollRect。我们的 `Scroll` 是纯容器（既无 Image、也无 CanvasRenderer），
-        /// 行与行之间、两侧留白的空白处没有任何可命中物 → 事件根本进不到 ScrollRect。
-        /// 对照组：同一预制件里**能滚**的 `PagePrompt/FileScroll`，正是在 ScrollRect 节点上挂了
-        /// 一张 `Image(raycastTarget=1, a=0.267)`——当初抄结构时只抄了 Scroll/Viewport/Content 三层，
-        /// 漏了这张图。
-        ///
-        /// 补一张**全透明** Image：a=0 不影响观感，raycastTarget=1 只吃事件。子节点（输入框/开关/
-        /// 标题）仍压在它上面，照常先被命中、点击不受影响；空白处的滚轮/拖动冒泡到 ScrollRect。
-        /// 预制件侧同步补了这张图（`scripts/dev/prefab_patch_scroll_hit.py`）——本方法是"手上这份
-        /// 老 AB 也能救"的兜底，新包则两边都有。
-        /// </summary>
-        private static void EnsureScrollInputTarget(ConfigPanelRefs r)
-        {
-            try
-            {
-                if (r.LlmScroll == null) return;
-                var go = r.LlmScroll.gameObject;
-                var old = go.GetComponent<Image>();
-                if (old != null)
-                {
-                    if (!old.raycastTarget) { old.raycastTarget = true; ModMain.P("[AbConfigPanel] 滚动命中层：Image 存在但 raycastTarget=0 → 已打开"); }
-                    else ModMain.P("[AbConfigPanel] 滚动命中层：预制件已带 Image(raycastTarget=1)，无需补");
-                    return;
-                }
-                var img = go.AddComponent<Image>();
-                img.color = new Color(0f, 0f, 0f, 0f);   // 全透明：只做射线命中，不改变观感
-                img.raycastTarget = true;
-                ModMain.P("[AbConfigPanel] 滚动命中层：Scroll 补 Image(raycastTarget=1, a=0) → 滚轮/拖动可用");
-            }
-            catch (Exception e)
-            {
-                ModMain.P("[AbConfigPanel] EnsureScrollInputTarget: " + e.Message);
-            }
-        }
-
         /// <summary>装配成败判定线：三页容器缺一即拒绝（其余行级节点 Presenter 侧 null 容错）</summary>
         private static System.Collections.Generic.List<string> MissingCritical(ConfigPanelRefs r)
         {
@@ -296,6 +244,12 @@ namespace AgentLoopBridge
             if (r.Window == null) missing.Add("BG");
             if (r.PageLlm == null) missing.Add("BG/PageLlm");
             if (r.PagePrompt == null) missing.Add("BG/PagePrompt");
+            if (r.ConnectionPage == null || r.InteractionPage == null ||
+                r.MemoryPage == null || r.AdvancedPage == null) missing.Add("BG/PageLlm/Scroll/Viewport/Content: sections");
+            if (r.ConfigActions == null || r.SaveLlmButton == null || r.TestLlmButton == null) missing.Add("BG/ConfigActions");
+            if (r.TabLlmButton == null || r.TabInteractionButton == null ||
+                r.TabMemoryButton == null || r.TabAdvancedButton == null ||
+                r.TabPromptButton == null) missing.Add("BG/Tabs: buttons");
             return missing;
         }
 
@@ -388,7 +342,7 @@ namespace AgentLoopBridge
         }
 
         /// <summary>预制体 → ConfigPanelRefs（只做引用组装；外观完全由预制体负责）。
-        /// 路径契约 = ConfigUiBuilder 生成的节点树（BG/ 前缀，表单行 ASCII 名）</summary>
+        /// 分组路径与 UIConfigAi.prefab 中的绑定节点同名</summary>
         /// <summary>装配（命名 InitPanel，避免与组件常见 Init 语义混淆；现经 AssembleResident 统一，保留兼容）</summary>
         private void InitPanel(string npcId = null)
         {
@@ -411,88 +365,64 @@ namespace AgentLoopBridge
             r.Root = root.gameObject;
             r.Window = FindRt(root, "BG");
             r.CloseButton = FindGo(root, "BG/Title/CloseBtn");
+            r.NoticeButton = FindGo(root, "BG/Title/NoticeBtn");
             r.StatusLabel = FindComp<Text>(root, "BG/Status");
+            r.StatusOkLabel = FindComp<Text>(root, "BG/StatusOk");
+            r.StatusWarnLabel = FindComp<Text>(root, "BG/StatusWarn");
 
             r.TabLlmButton = FindGo(root, "BG/Tabs/TabLlmBtn");
             r.TabPromptButton = FindGo(root, "BG/Tabs/TabPromptBtn");
+            r.TabInteractionButton = FindGo(root, "BG/Tabs/TabInteractionBtn");
+            r.TabMemoryButton = FindGo(root, "BG/Tabs/TabMemoryBtn");
+            r.TabAdvancedButton = FindGo(root, "BG/Tabs/TabAdvancedBtn");
             r.PageLlm = FindGo(root, "BG/PageLlm");
             r.PagePrompt = FindGo(root, "BG/PagePrompt");
 
-            // 分组改版：大模型页整页套了 ScrollRect（行数从 13 涨到 22，760×640 放不下），
-            // 所以所有行节点都下沉到 `PageLlm/Scroll/Viewport/Content/` 下 —— 路径常量收在此处，
-            // 与预制件脚本 `scripts/dev/prefab_patch_config_groups.py` 的命名严格对齐（改名两边一起改）。
-            const string Llm = "BG/PageLlm/Scroll/Viewport/Content/";
+            const string Content = "BG/PageLlm/Scroll/Viewport/Content/";
+            const string Llm = Content + "Connection/";
+            const string Interaction = Content + "Interaction/";
+            const string Memory = Content + "Memory/";
+            const string Advanced = Content + "Advanced/";
             r.LlmScroll = FindComp<ScrollRect>(root, "BG/PageLlm/Scroll");
+            r.ConnectionPage = FindGo(root, Content + "Connection");
+            r.InteractionPage = FindGo(root, Content + "Interaction");
+            r.MemoryPage = FindGo(root, Content + "Memory");
+            r.AdvancedPage = FindGo(root, Content + "Advanced");
+            r.ConfigActions = FindGo(root, "BG/ConfigActions");
 
             r.BaseUrlInput = FindComp<InputField>(root, Llm + "BaseUrlRow/Input");
             r.ApiKeyInput = FindComp<InputField>(root, Llm + "ApiKeyRow/Input");
             r.ModelInput = FindComp<InputField>(root, Llm + "ModelRow/Input");
-            // 新增两节点（都可空）：headers 行与「测试连接」按钮。
-            // 故意**不进** MissingCritical —— 老 AB 没有它们时应该只是看不到这两个功能，
-            // 而不是整个配置面板打不开。
             r.HeadersInput = FindComp<InputField>(root, Llm + "HeadersRow/Input");
-            r.TestLlmButton = FindGo(root, Llm + "TestLlmBtn");
             r.ImageToggle = FindComp<Toggle>(root, Llm + "ImageRow/ToggleBg");
-            r.PortInput = FindComp<InputField>(root, Llm + "PortRow/Input");
-            r.TimeoutInput = FindComp<InputField>(root, Llm + "TimeoutRow/Input");
-            r.MinIntervalInput = FindComp<InputField>(root, Llm + "MinIntervalRow/Input");
-            r.DailyChanceInput = FindComp<InputField>(root, Llm + "DailyChanceRow/Input");
-            r.NpcCooldownDaysInput = FindComp<InputField>(root, Llm + "NpcCooldownDaysRow/Input");
-            r.NpcCooldownRealInput = FindComp<InputField>(root, Llm + "NpcCooldownRealRow/Input");
-            r.LowThreshInput = FindComp<InputField>(root, Llm + "LowThreshRow/Input");
-            r.LowHalveToggle = FindComp<Toggle>(root, Llm + "LowHalveRow/ToggleBg");
-            r.CtxWindowInput = FindComp<InputField>(root, Llm + "CtxWindowRow/Input");
-            r.InitiativeEnabledToggle = FindComp<Toggle>(root, Llm + "InitiativeEnabledRow/ToggleBg");
-            r.CompactionEnabledToggle = FindComp<Toggle>(root, Llm + "CompactionEnabledRow/ToggleBg");
-            r.RetainRatioInput = FindComp<InputField>(root, Llm + "RetainRatioRow/Input");
-            r.ThresholdRatioInput = FindComp<InputField>(root, Llm + "ThresholdRatioRow/Input");
-            r.PortraitToggle = FindComp<Toggle>(root, Llm + "PortraitRow/ToggleBg");
-            r.SaveLlmButton = FindGo(root, Llm + "SaveLlmBtn");
-
-            // 新增四行（AI 时间与重试）。同样**不进** MissingCritical ——
-            // 老 AB 没有这四行时只是看不到这四项（config.json 仍可手改），不该整个面板打不开。
-            // 正路 = 跑 `scripts/dev/prefab_patch_config_groups.py`（已含这四行）补进预制件 → 重打 AB。
-            // **刻意不做运行期补行兜底**（用户 拍板：走 AB 资产固化）。
-            r.LlmTimeoutInput = FindComp<InputField>(root, Llm + "LlmTimeoutRow/Input");
-            r.LlmTimeoutNsInput = FindComp<InputField>(root, Llm + "LlmTimeoutNsRow/Input");
-            r.LlmBudgetInput = FindComp<InputField>(root, Llm + "LlmBudgetRow/Input");
-            r.LlmRetriesInput = FindComp<InputField>(root, Llm + "LlmRetriesRow/Input");
-            // 标签文案跟着 09-18 的超时语义改。预制件里的旧文案（"AI 单次超时秒·流式"）正是
-            // 造成误解的措辞 —— 那个值**不是**"单次请求的总时长上限"，而是"多久没有新内容
-            // 才算卡住"（首字看门狗）。运行期改文本即可，不必为一句措辞重打 AB；
-            // 节点缺失（老 AB 没有这两行）时静默跳过。详见 docs/reference/brain-liveness.md §4。
-            // ★ 09-18 第二轮（用户："界面里不要出现 AI 字样"）★：四行统一去掉 "AI" 前缀，
-            //   且**四行全部**在运行期改写 —— 原先只改了两行，另两行（Ns / Retries）在面板上
-            //   仍显示 "AI 单次超时秒·压缩" / "AI 失败重试次数"。预制件源头一并洗，
-            //   见 `scripts/dev/prefab_patch_ai_wording.py`（下次重打 AB 就是干净的）。
-            RelabelRow(root, Llm + "LlmTimeoutRow", "首字超时秒（即时生效）");
-            RelabelRow(root, Llm + "LlmTimeoutNsRow", "压缩超时秒（即时生效）");
-            RelabelRow(root, Llm + "LlmBudgetRow", "硬顶秒·0=不设限");
-            RelabelRow(root, Llm + "LlmRetriesRow", "失败重试次数（即时生效）");
-            // 窗口标题同理：预制件里是 "AI 设置"（`BG/Title/TitleLabel`），玩家一开面板就看到
-            // 那一行，而且**没有**别的运行期写点 —— 不在改写这里，就只能重打 AB 才改得动。
-            // 新名字与代码版面板 `ConfigUiBuilder` 严格同字（两处必须一起改）。
-            var titleLbl = FindComp<Text>(root, "BG/Title/TitleLabel");
-            if (titleLbl != null) titleLbl.text = "智能体设置";
-            // 群聊每轮发言人数上限（09-18 新增，【群聊】组）。同样可选、同样不进 MissingCritical ——
-            // 老 AB 没有这一行时只是看不到它（config.json 仍可手改），面板照常打开。
-            // 正路 = `scripts/dev/prefab_patch_config_groups.py`（已含这一行与组标题）→ 重打 AB。
-            r.RoomSpeakersInput = FindComp<InputField>(root, Llm + "RoomSpeakersRow/Input");
-            // 思考强度（09-21 新增）。同样可选、不进 MissingCritical。**默认隐藏**：
-            // 只有「测试连接」的能力探测确认支持才显示（ConfigPresenter.ApplyReasoningRowVisibility）；
-            // 正路同上 = prefab patch 补进预制件 → 重打 AB（本行节点初始即 inactive）。
             r.ReasoningInput = FindComp<InputField>(root, Llm + "ReasoningRow/Input");
-            if (r.ReasoningInput != null)
-            {
-                // prefab patch 出来的新行默认 active —— 收集完立刻藏掉（与 ConfigUiBuilder
-                // 的建行后隐藏同款），防 get_config 往返前闪现一瞬。
-                var rr = r.ReasoningInput.transform.parent;
-                if (rr != null) rr.gameObject.SetActive(false);
-            }
+            r.ReasoningNote = FindComp<Text>(root, Llm + "ReasoningRow/ReasoningNote");
 
-            // 悬停气泡模板（可选节点：预制件经补节点菜单添加；缺失时 ConfigPresenter 运行时现造）
-            r.TooltipGo = FindGo(root, "BG/Tooltip");
-            r.TooltipText = FindComp<Text>(root, "BG/Tooltip/TooltipText");
+            r.InitiativeEnabledToggle = FindComp<Toggle>(root, Interaction + "InitiativeEnabledRow/ToggleBg");
+            r.MinIntervalInput = FindComp<InputField>(root, Interaction + "MinIntervalRow/Input");
+            r.DailyChanceInput = FindComp<InputField>(root, Interaction + "DailyChanceRow/Input");
+            r.NpcCooldownDaysInput = FindComp<InputField>(root, Interaction + "NpcCooldownDaysRow/Input");
+            r.NpcCooldownRealInput = FindComp<InputField>(root, Interaction + "NpcCooldownRealRow/Input");
+            r.LowThreshInput = FindComp<InputField>(root, Interaction + "LowThreshRow/Input");
+            r.LowHalveToggle = FindComp<Toggle>(root, Interaction + "LowHalveRow/ToggleBg");
+            r.RoomSpeakersInput = FindComp<InputField>(root, Interaction + "RoomSpeakersRow/Input");
+            r.PortraitToggle = FindComp<Toggle>(root, Interaction + "PortraitRow/ToggleBg");
+
+            r.CompactionEnabledToggle = FindComp<Toggle>(root, Memory + "CompactionEnabledRow/ToggleBg");
+            r.CtxWindowInput = FindComp<InputField>(root, Memory + "CtxWindowRow/Input");
+            r.RetainRatioInput = FindComp<InputField>(root, Memory + "RetainRatioRow/Input");
+            r.ThresholdRatioInput = FindComp<InputField>(root, Memory + "ThresholdRatioRow/Input");
+
+            r.PortInput = FindComp<InputField>(root, Advanced + "PortRow/Input");
+            r.TimeoutInput = FindComp<InputField>(root, Advanced + "TimeoutRow/Input");
+            r.LlmTimeoutInput = FindComp<InputField>(root, Advanced + "LlmTimeoutRow/Input");
+            r.LlmTimeoutNsInput = FindComp<InputField>(root, Advanced + "LlmTimeoutNsRow/Input");
+            r.LlmBudgetInput = FindComp<InputField>(root, Advanced + "LlmBudgetRow/Input");
+            r.LlmRetriesInput = FindComp<InputField>(root, Advanced + "LlmRetriesRow/Input");
+            r.SaveLlmButton = FindGo(root, "BG/ConfigActions/SaveLlmBtn");
+            r.TestLlmButton = FindGo(root, "BG/ConfigActions/TestLlmBtn");
+            r.TooltipGo = FindGo(root, "Tooltip");
+            r.TooltipText = FindComp<Text>(root, "Tooltip/TooltipText");
 
             r.FileScroll = FindComp<ScrollRect>(root, "BG/PagePrompt/FileScroll");
             r.FileListContent = FindRt(root, "BG/PagePrompt/FileScroll/Viewport/Content");
@@ -511,14 +441,6 @@ namespace AgentLoopBridge
             return r;
         }
 
-
-        /// <summary>改某参数行的 Label 文本（运行期改文案，免得为一句措辞重打 AB）。
-        /// 行不存在 / 没有 Label 子节点时静默跳过 —— 老 AB 缺这些行是合法状态。</summary>
-        private static void RelabelRow(Transform root, string rowPath, string text)
-        {
-            var lbl = FindComp<Text>(root, rowPath + "/Label");
-            if (lbl != null) lbl.text = text;
-        }
 
         private void OnDestroy()
         {

@@ -41,7 +41,7 @@ MOVED = ("MakeRect", "NewRect", "Stretch", "StretchFill", "StretchTopBar",
          "FindTr", "FindGo", "FindRt", "FindComp", "FindByPath")
 
 #: 必须走 UiKit 的调用方
-CALLERS = ("ChatUiBuilder.cs", "ConfigUiBuilder.cs", "ContactUiBuilder.cs",
+CALLERS = ("ChatUiBuilder.cs",
            "CompactEditPanel.cs", "NoticePanel.cs", "ToolPanel.cs",
            "AbChatPanel.cs", "AbConfigPanel.cs", "AbContactPanel.cs")
 
@@ -152,7 +152,13 @@ def test_diagnostics_are_wired():
 
     两条：
       · `FindByPath` 找不到节点时必须留一行（"界面正常但点了没反应"的最常见根因）；
-      · 每个面板建完树自检一次（零尺寸 / 缩放 0 / 层级漏设 / 按钮无 target / 单行超宽）。
+      · 每个**仍然自己建树**的面板，建完自检一次（零尺寸 / 缩放 0 / 层级漏设 /
+        按钮无 target / 单行超宽）。
+
+    ★ 12-14：原来这里还列了 ChatUiBuilder / ConfigUiBuilder / ContactUiBuilder 三个
+    `Build()` 入口。代码版 UI 链已整体删除（用户要求"只保留 AB 预制件版，不要兜底"），
+    那三个 `Build()` 不复存在，自然也不再有"建完树"这个时机 —— 故从清单移除。
+    留下的三个仍是运行期现造节点的面板，自检必须继续在。
     """
     kit = _code(KIT.read_text(encoding="utf-8"))
     assert "[UiKit] 节点缺失" in kit, "FindByPath 缺失不再留日志"
@@ -161,9 +167,6 @@ def test_diagnostics_are_wired():
         assert needle in kit, "自检少了「%s」这一项" % needle
 
     builders = {
-        "ChatUiBuilder.cs": '"Chat"',
-        "ConfigUiBuilder.cs": '"Config"',
-        "ContactUiBuilder.cs": '"Contact"',
         "NoticePanel.cs": '"Notice"',
         "ToolPanel.cs": '"ToolPanel"',
         "CompactEditPanel.cs": '"CompactEdit"',

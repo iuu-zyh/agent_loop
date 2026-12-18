@@ -26,8 +26,8 @@ def test_presenter_wiring_literals():
     assert "if (_pick == PickMode.CatAdd) { ConfirmCategoryAdd(); return; }" in src, \
         "ConfirmPick 漏分派：分类加人的确认键会去建群"
     assert "if (_pick == PickMode.CatAdd) rows = ExcludeCategoryMembers(rows);" in src
-    assert "ContactUiBuilder.BuildFilterBar(bg)" in src
-    assert "ContactUiBuilder.BuildImportPanel(bg)" in src
+    assert "new ContactRelationRefs(_refs.Window.transform)" in src
+    assert "ClickUtils.Attach(GetButton(view.Import), OnImportClick)" in src
     assert "ContactDuty.RemoveCategoryMember(cat, e.Name);" in src, "分类视图 ✕ 的移出接线被删"
     assert "ContactDuty.AddCategoryMembers(cat, items);" in src
     assert "ContactDuty.ToggleCategory(nm, true);" in src

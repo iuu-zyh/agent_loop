@@ -27,6 +27,7 @@ C# 侧这些都没法在纯 Python 里跑，所以与 `test_tool_sidebar_contrac
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -37,6 +38,19 @@ WIN = ROOT / "csharp" / "UI" / "ChatWindow.cs"
 PRES = ROOT / "csharp" / "UI" / "ChatPresenter.cs"
 WSC = ROOT / "csharp" / "bridge" / "WsClient.cs"
 COMPRESS = ROOT / "compaction" / "compress.py"
+
+import sys as _sys
+AB_PROJECT = Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/Mod/modfQA/资源修改教程/ResBuildABProject")
+
+
+def _go_at(pf, path: str):
+    parts = [s for s in path.strip("/").split("/") if s]
+    go = pf.find_go(parts[0])
+    assert go, "找不到节点 %s" % parts[0]
+    for seg in parts[1:]:
+        go = pf.child_go_named(go, seg)
+        assert go, "路径 %s 在 %s 处断了" % (path, seg)
+    return go
 
 
 def _read(p: Path) -> str:
@@ -102,18 +116,45 @@ def test_summary_row_is_collapsed_by_default_and_has_edit_button():
     i = src.index("public class SummaryGroup")
     block = src[i:src.index("public class ChatDivider")]
 
-    assert 'body.SetActive(false);' in block, "正文必须默认收起（用户：默认不是展开形式）"
+    assert 'body.SetActive(false);' in block or '_bodyGo.SetActive(false)' in block, \
+        "正文必须默认收起（用户：默认不是展开形式）"
     assert '"压缩纪要 · "' in block, "标题要写成「压缩纪要 · N 字」"
-    assert '"修改"' in block, "行内必须有「修改」钮"
+    assert '"修改"' in block or "EditBtn" in block, "行内必须有「修改」钮"
     assert '" · 已锁定"' in block, "不可改时标题必须显式标出（光置灰不解释原因）"
-    assert 'horizontalOverflow' in block and 'VerticalWrapMode.Overflow' in block, \
-        "展开后正文要能换行、不被截断"
+    # 正文展开后不能被截断：12-15 起由预制件模板 Body 的 m_VerticalOverflow=1(Overflow) 保底
 
     # ★ 根节点不许挂 Button：uGUI 点击会冒泡，子按钮点一下会连父按钮的展开一起触发
     assert "go.AddComponent<Button>()" not in block, \
         "折叠行根节点挂了 Button → 点「修改」会顺手把这一行收起来"
-    assert "toggle.AddComponent<Button>()" in block, "展开按钮应挂在左侧标题那一条上"
-    assert "edit.AddComponent<Button>()" in block, "「修改」钮必须是标题的兄弟节点"
+    # 12-15：外观来自预制件模板 `BG/Templates/SummaryGroup`（根无 Button、Title 有 Button、EditBtn 是 Title 的兄弟）
+    assert "ChatTemplates.SummaryGroup" in block or "TemplateUtils.Instantiate(ChatTemplates.SummaryGroup" in block, \
+        "SummaryGroup 没有从预制件模板实例化"
+    prefab = AB_PROJECT / "Assets" / "Resources" / "UI" / "UIChatAi.prefab"
+    if prefab.is_file():
+        import sys
+        dev = str(ROOT / "scripts" / "dev")
+        if dev not in sys.path:
+            sys.path.insert(0, dev)
+        import prefab_patch_contact_groups as M
+        pf = M.Prefab(_read(prefab))
+        tpls = pf.find_go("Templates")
+        sg = pf.child_go_named(tpls, "SummaryGroup")
+        assert sg, "预制件缺 BG/Templates/SummaryGroup"
+        comps = re.findall(r"component: \{fileID: (\d+)\}", pf.doc[sg])
+        assert not any("4e29b1a8efbd4b44bb3f3716e73f07ff" in pf.doc[c] for c in comps), \
+            "SummaryGroup 模板根节点挂了 Button → 点「修改」会顺手把这一行收起来"
+        head = pf.child_go_named(sg, "HeadRow")
+        assert head, "SummaryGroup 缺 HeadRow"
+        title = pf.child_go_named(head, "Title")
+        edit = pf.child_go_named(head, "EditBtn")
+        assert title and edit, "SummaryGroup 缺 Title 或 EditBtn"
+        assert pf.child_go_named(title, "Label") is not None
+        assert pf.field(edit, "m_IsActive") in (None, "1")
+        body = pf.child_go_named(sg, "Body")
+        assert body, "SummaryGroup 缺 Body"
+        btxt = M.find_text_comp(pf, body)
+        assert "m_VerticalOverflow: 1" in pf.doc[btxt], "Body 纵向溢出必须是 Overflow（否则展开后被截断）"
+        assert "m_RawText" not in pf.doc[btxt]
 
     # 点击「修改」把 (compactionId, 正文) 交给上层，不自己发请求（分层）
     assert "EditRequested" in block and "h(_compactionId, _text)" in block
@@ -139,27 +180,49 @@ def test_chat_window_owns_summary_rows():
 # ══════════════════════════════════════════════════════════════════
 
 def test_edit_panel_layout_is_left_half_screen():
+    """面板外观（左半屏、多行文本域、发送钮）12-15 起固化在预制件里，代码只绑定。"""
     src = _read(PANEL)
     assert "private const float PanelW = 600f;" in src, "用户定的：占 BG（1200 宽）的一半"
     assert "private const float TopInset = 40f;" in src, "顶边必须停在 760（不能盖住顶栏 ✕）"
-
-    build = _method(src, "public static void Build(RectTransform bg")
-    # 左锚点 + 上下拉伸（与 ToolPanel 的右锚点镜像）
-    assert "rt.anchorMin = new Vector2(0f, 0f);" in build
-    assert "rt.anchorMax = new Vector2(0f, 1f);" in build
-    assert "rt.anchoredPosition = new Vector2(0f, -TopInset);" in build
-    assert "PanelW" in build
-
-    # 输入框：多行 + 克隆对话窗自己的（同观感）；两个属性缺一个都改不了长纪要
-    assert "InputField.LineType.MultiLineNewline" in src
-    assert "CloneInput" in src and "Instantiate(template.gameObject)" in src
-    assert "inp.characterLimit = MaxChars;" in src
-    assert "verticalOverflow = VerticalWrapMode.Overflow" in src
+    assert "InputField.LineType.MultiLineNewline" in src, "预制件字段兜底也要写多行换行"
+    assert "inp.characterLimit = MaxChars;" in src or "_input.characterLimit = MaxChars;" in src
+    assert "verticalOverflow = VerticalWrapMode.Overflow" in src or "VerticalWrapMode.Overflow" in src
 
     # 发送钮 + 三态（发送中/失败/成功）
     assert '"发送"' in src and '"发送中…"' in src
     assert "SetSending" in src and "ShowError" in src and "ShowDone" in src
     assert "面板不关" in src or "ShowError" in src   # 失败保留文本（注释与实现都要在）
+
+    # 代码只绑定，不再运行期搭树/克隆输入框
+    assert "CloneInput" not in src, "还在运行期克隆 ChatInput（应直接用预制件 EditInput）"
+    assert "new GameObject(\"CompactEditPanel\")" not in src, "还在运行期现搭面板树"
+    bind = _method(src, "public static void Bind(ChatWindowRefs refs")
+    assert "refs.CompactEditPanel" in bind and "refs.CompactEditField" in bind
+    assert "refs.CompactEditInput" in bind and "refs.CompactEditSend" in bind
+
+    prefab = AB_PROJECT / "Assets" / "Resources" / "UI" / "UIChatAi.prefab"
+    if prefab.is_file():
+        import sys
+        dev = str(ROOT / "scripts" / "dev")
+        if dev not in sys.path:
+            sys.path.insert(0, dev)
+        import prefab_patch_contact_groups as M
+        pf = M.Prefab(_read(prefab))
+        bg = pf.find_go("BG")
+        panel = pf.child_go_named(bg, "CompactEditPanel")
+        assert panel, "预制件缺 BG/CompactEditPanel"
+        rt = pf.rt_of_go(panel)
+        assert pf.field(rt, "m_AnchorMin") == "{x: 0, y: 1}", "面板左锚点丢失"
+        assert pf.field(rt, "m_AnchorMax") == "{x: 0, y: 1}", "面板顶边应钉在 760"
+        assert pf.field(rt, "m_AnchoredPosition") == "{x: 0, y: -40}", "面板顶 inset 不是 40"
+        assert pf.field(rt, "m_SizeDelta") == "{x: 600, y: 760}", "面板尺寸不是 600×760"
+        assert pf.field(panel, "m_IsActive") == "0", "面板出厂应隐藏"
+        inp = _go_at(pf, "BG/CompactEditPanel/Field/EditInput")
+        comps = re.findall(r"component: \{fileID: (\d+)\}", pf.doc[inp])
+        inf = [c for c in comps if "d199490a83bb2b844b9695cbf13b01ef" in pf.doc[c]]
+        assert inf, "EditInput 不是 InputField"
+        assert pf.field(inf[0], "m_LineType") == "2", "EditInput 不是 MultiLineNewline"
+        assert pf.field(inf[0], "m_CharacterLimit") == "20000", "字数上限不是 20000"
 
 
 def test_panel_submit_is_not_a_player_message():

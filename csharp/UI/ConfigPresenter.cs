@@ -90,16 +90,19 @@ namespace AgentLoopBridge
         // 状态栏两行机制（09-20）：第一行 = 操作反馈，第二行 = 粘性连接诊断。
         // 字段在这里声明（与其它状态位同处），渲染逻辑见文件末尾 RenderStatus/SetStickyDiag。
         private string _lastStatusMsg = "";
-        private Color _lastStatusColor = StatusDim;
+        private StatusKind _lastStatusKind = StatusDim;
         private string _stickyDiag = "";
 
         // ---- 悬停气泡（文件说明 / 参数含义）：引擎在 HoverTip（纯视图件，无主工程依赖）----
         private HoverTip _tip;
 
         // 状态条配色（羊皮纸浅底）：深色系才可读，浅色系（旧深底面板遗留）在纸底上糊成一片
-        private static readonly Color StatusDim = new Color(0.32f, 0.30f, 0.27f, 1f);
-        private static readonly Color StatusOk = new Color(0.16f, 0.45f, 0.20f, 1f);
-        private static readonly Color StatusWarn = new Color(0.62f, 0.38f, 0.05f, 1f);
+        private enum StatusKind { Neutral, Ok, Warning }
+        private const StatusKind StatusDim = StatusKind.Neutral, StatusOk = StatusKind.Ok, StatusWarn = StatusKind.Warning;
+        private enum SettingsTab { Connection, Interaction, Memory, Advanced, Prompt }
+        private GameObject _fieldError;
+        private readonly System.Collections.Generic.Dictionary<string, GameObject> _fileSelections =
+            new System.Collections.Generic.Dictionary<string, GameObject>();
 
         public void Init(ConfigPanelRefs refs, WsClient ws)
         {
@@ -108,8 +111,12 @@ namespace AgentLoopBridge
             if (_refs?.Window != null) _refs.Window.gameObject.SetActive(false);
 
             ClickUtils.Attach(GetButton(_refs?.CloseButton), Hide);
-            ClickUtils.Attach(GetButton(_refs?.TabLlmButton), () => SwitchTab(true));
-            ClickUtils.Attach(GetButton(_refs?.TabPromptButton), () => SwitchTab(false));
+            ClickUtils.Attach(GetButton(_refs?.NoticeButton), () => NoticePanel.Show(NoticeCore.TabGuide));
+            ClickUtils.Attach(GetButton(_refs?.TabLlmButton), () => SwitchTab(SettingsTab.Connection));
+            ClickUtils.Attach(GetButton(_refs?.TabInteractionButton), () => SwitchTab(SettingsTab.Interaction));
+            ClickUtils.Attach(GetButton(_refs?.TabMemoryButton), () => SwitchTab(SettingsTab.Memory));
+            ClickUtils.Attach(GetButton(_refs?.TabAdvancedButton), () => SwitchTab(SettingsTab.Advanced));
+            ClickUtils.Attach(GetButton(_refs?.TabPromptButton), () => SwitchTab(SettingsTab.Prompt));
             ClickUtils.Attach(GetButton(_refs?.SaveLlmButton), SaveConfig);
             // 「测试连接」：拿表单当前值真调一次模型，结果显示在底部状态条。
             // 按钮节点可空（老 AB 没有它）—— ClickUtils.Attach 对 null 安全，
@@ -128,47 +135,8 @@ namespace AgentLoopBridge
             _onPromptEditedAction = act;
             if (_refs?.PromptInput != null)
                 _refs.PromptInput.onValueChanged.AddListener(_onPromptEditedAction);
-            EnsurePromptLayoutBroken();
-
-            // 悬停气泡：实例（预制体模板优先，缺失现造）+ 登记参数行说明
             _tip = HoverTip.Ensure(this, _refs?.Root, _refs?.TooltipGo);
             RegisterFormTooltips();
-
-            // 行文案对齐实际生效方式（预制件里写死的是「重启生效」）：
-            // 起 RPC 超时 / ctx_window 在 Python 侧热生效；起主动互动那一组（含总开关）
-            // 也在 C# 侧热生效（保存后立刻重拉 get_config → Configure），唯一还需重启的只剩 Python 端口。
-            RelabelRow(_refs?.HeadersInput, "自定义请求头（可空，即时生效）");
-            RelabelRow(_refs?.TimeoutInput, "RPC 超时秒（即时生效）");
-            RelabelRow(_refs?.CtxWindowInput, "上下文窗口 tokens（即时生效）");
-            RelabelRow(_refs?.MinIntervalInput, "全局熔断秒（即时生效）");
-            RelabelRow(_refs?.DailyChanceInput, "每日触发概率 0-100（即时生效）");
-            RelabelRow(_refs?.NpcCooldownRealInput, "单人现实冷却秒（即时生效）");
-            RelabelRow(_refs?.NpcCooldownDaysInput, "单人游戏日冷却（即时生效）");
-            RelabelRow(_refs?.LowThreshInput, "低好感阈值（即时生效）");
-            RelabelRow(_refs?.LowHalveToggle, "低好感减半（即时生效）");
-            RelabelRow(_refs?.RetainRatioInput, "保留原文比例 0.05-0.6（即时生效）");
-            RelabelRow(_refs?.ThresholdRatioInput, "自动压缩阈值 0.3-0.95（即时生效）");
-            RelabelRow(_refs?.InitiativeEnabledToggle, "主动互动总开关（即时生效）");
-            RelabelRow(_refs?.CompactionEnabledToggle, "自动压缩（即时生效）");
-            RelabelRow(_refs?.PortraitToggle, "显示立绘（即时生效）");
-
-            // 修复 小数参数行的输入框校验类型。
-            // 根因：AB 预制件里 RetainRatioRow / ThresholdRatioRow 是**从 PortRow 克隆**出来的
-            //   （scripts/dev/prefab_patch_config_groups.py：`src = find_by_name(content, "PortRow")`），
-            //   克隆脚本只改了 Label 文本与 Placeholder，**没改 m_CharacterValidation**，
-            //   于是这两个小数框继承了整数框的 Integer 校验。后果有两个，实机都撞到了：
-            //     ① 小数点打不进去（Integer 校验器对 '.' 返回 0 = 丢弃）；
-            //     ② 更隐蔽：uGUI 的 InputField.SetText 会把每个字符过一遍**同一个**校验器
-            //        （characterValidation != None 时走逐字符 Append 分支），
-            //        所以 get_config 回填 "0.16" 被滤成 "016" → 保存时按 16 解析 → 撞 0.05-0.6 越界，
-            //        提示「保留原文比例需 0.05-0.6」，**怎么改都存不下去**。
-            //   threshold_ratio 同理（"0.8" → "08" → 8.0，撞 0.3-0.95）。
-            // 就地纠正即可，**不依赖重打 AB**：这样手上这份老 AB 也能救（同 EnsureScrollInputTarget 的思路）。
-            // 位置很关键——必须早于 Show() 里的 RequestConfig()，否则回填那一刻又会被滤一遍。
-            EnsureDecimalInput(_refs?.TimeoutInput, "RPC 超时");
-            EnsureDecimalInput(_refs?.MinIntervalInput, "全局熔断");
-            EnsureDecimalInput(_refs?.RetainRatioInput, "保留原文比例");
-            EnsureDecimalInput(_refs?.ThresholdRatioInput, "自动压缩阈值");
         }
 
         private void OnPromptEdited(string v)
@@ -178,30 +146,8 @@ namespace AgentLoopBridge
             UpdatePromptLayout();   // 打字/换行实时撑高（断死锁后的高度自管）
         }
 
-        // ------------------------------------------------------------------
-        // PromptInput 多行高度自管（死锁修复）
-        //
-        // 根因：uGUI InputField.UpdateLabel 以「Text 组件自身 rect」为生成范围，
-        // 只把可视窗口内的行写回 Text（uGUI 源码 InputField.cs L2329-2345 的
-        // Substring(m_DrawStart..m_DrawEnd)）。而 Content 的 VerticalLayoutGroup
-        // (ChildControlHeight=1)+ContentSizeFitter 又把 Text.rect 高度驱动成
-        // 「当前 label 的 preferred 高度」——label 初始一行 → rect 一行 → 生成
-        // 范围一行 → label 永远一行，稳定死锁。纯预制体组件无解（官方机制如此）。
-        //
-        // 修复：Init 时断开反馈边（ctrlHeight=0 + fitter 禁用），高度改由本类在
-        // 文本变化时用 TextGenerator 对全文量一次、直写 Text 与 Content 尺寸。
-        // ------------------------------------------------------------------
-        private void EnsurePromptLayoutBroken()
-        {
-            var content = _refs?.PromptScroll != null ? _refs.PromptScroll.content : null;
-            if (content == null) return;
-            var group = content.GetComponent<VerticalLayoutGroup>();
-            if (group != null) group.childControlHeight = false;   // 不再用 label 的 preferred 驱动 Text 高度
-            var fitter = content.GetComponent<ContentSizeFitter>();
-            if (fitter != null) fitter.enabled = false;            // Content 高度改由 UpdatePromptLayout 直写
-        }
-
-        /// <summary>页面还没显形时量不到宽度 —— 记一笔，下一帧 Update 里重试（见字段注释）。</summary>
+        // InputField exposes only the visible text slice to its Text child. Measure the full
+        // document against the authored viewport so long prompts can grow and scroll.
         private bool _promptLayoutPending;
         private bool _promptLayoutLogged;
 
@@ -211,37 +157,14 @@ namespace AgentLoopBridge
             var scroll = _refs?.PromptScroll;
             if (input == null || input.textComponent == null || scroll?.content == null) return;
             var trt = input.textComponent.rectTransform;
-            // 生成宽度 = 视口宽 - Content 左右内边距（预制体 10+10）
-            //
-            // ★ 真机 11-10：提示词页在预制件里出厂是 **inactive**（`PagePrompt.m_IsActive=0`），
-            //   而「自我人设」是在面板一打开就把文本灌进来的 —— 那一刻视口宽 = 0，
-            //   旧实现 `if (width <= 0f) return;` 直接放弃 ⇒ Text 高度停在默认一行，
-            //   切到提示词页后也没人再量一次 ⇒ 玩家看到"文字高度没展开"。
-            //   修法：宽度量不到时**记一笔挂起重试**（Update 里每帧补一次，量到就落地），
-            //   并回落到 InputField 自己的 rect 宽（页面刚 SetActive 的那一帧视口还没结算，
-            //   但输入框自身的 rect 往往已经是最终值）。
             float vw = scroll.viewport != null ? scroll.viewport.rect.width : 0f;
-            if (vw <= 1f)
-            {
-                var irt = input.GetComponent<RectTransform>();
-                if (irt != null) vw = irt.rect.width;
-            }
-            if (vw <= 1f)
+            float width = trt.rect.width > 1f ? trt.rect.width : vw;
+            if (width <= 1f)
             {
                 _promptLayoutPending = true;
                 return;
             }
             _promptLayoutPending = false;
-            float width = vw - 20f;
-            if (width <= 0f)
-            {
-                _promptLayoutPending = true;
-                return;
-            }
-            // 顶部拉伸：高度向下长（input.text 是全量，label 才是被 InputField 截断的显示副本）
-            trt.anchorMin = new Vector2(0f, 1f);
-            trt.anchorMax = new Vector2(1f, 1f);
-            trt.pivot = new Vector2(0.5f, 1f);
             var gen = new TextGenerator();
             var settings = input.textComponent.GetGenerationSettings(new Vector2(width, 1000000f));
             float h = 0f;
@@ -254,14 +177,14 @@ namespace AgentLoopBridge
             if (h <= 0f) h = input.textComponent.preferredHeight;
             h += 2f;    // 余量，防最后一行差半像素被窗口裁掉
             trt.sizeDelta = new Vector2(trt.sizeDelta.x, h);
-            scroll.content.sizeDelta = new Vector2(scroll.content.sizeDelta.x, h + 4f);   // 加 Content 上下 padding 各 2
+            scroll.content.sizeDelta = new Vector2(scroll.content.sizeDelta.x, h);
             if (!_promptLayoutLogged)
             {
                 _promptLayoutLogged = true;
                 // 一次性几何：再出"高度没展开"时，这行能直接分清是**没量到**还是**量错了**
                 ModMain.P("[ConfigPresenter] 提示词高度：视口宽=" + vw.ToString("F0")
                           + " 生成宽=" + width.ToString("F0") + " 文本高=" + h.ToString("F0")
-                          + " 内容高=" + (h + 4f).ToString("F0") + " 行数="
+                          + " 内容高=" + h.ToString("F0") + " 行数="
                           + (input.textComponent != null && !string.IsNullOrEmpty(input.text) ? "见上" : "空"));
             }
         }
@@ -408,6 +331,7 @@ namespace AgentLoopBridge
             // 修复：关闭态根 OFF，打开前必须先把根激活；并提到层顶（挡地图 HUD）
             gameObject.SetActive(true);
             _refs.Window.gameObject.SetActive(true);
+            SwitchTab(SettingsTab.Connection);
             _geomProbe = true;                      // 下一帧打一行滚动几何（见 TickGeometryProbe）
             UpdateNewNpcButton();
             SetStatus("加载配置中…", StatusDim);
@@ -421,8 +345,8 @@ namespace AgentLoopBridge
             var lbl = _refs?.NewNpcButton != null ? _refs.NewNpcButton.GetComponentInChildren<Text>(true) : null;
             if (lbl == null) return;
             lbl.text = string.IsNullOrEmpty(_currentNpcId)
-                ? "新建人设（对话内⚙打开可用）"
-                : "为「" + _currentNpcId + "」新建人设";
+                ? "新建人设"
+                : "为当前角色新建";
         }
 
         private void Hide()
@@ -437,18 +361,82 @@ namespace AgentLoopBridge
             AbConfigPanel.CloseViaManager();
         }
 
-        private void SwitchTab(bool llmTab)
+        private void SwitchTab(SettingsTab section)
         {
-            if (_refs?.PageLlm == null || _refs.PagePrompt == null) return;
-            _refs.PageLlm.SetActive(llmTab);
-            _refs.PagePrompt.SetActive(!llmTab);
-            // 切到提示词页：页面刚显形，视口宽这一帧可能还是 0 —— 先直接量一次，
-            // 量不到就挂起，由 Update 下一帧补（真机 11-10「自我人设高度没展开」的落点）。
-            if (!llmTab) UpdatePromptLayout();
+            if (_refs == null) return;
+            bool prompts = section == SettingsTab.Prompt;
+            SetActive(_refs.ConnectionPage, section == SettingsTab.Connection);
+            SetActive(_refs.InteractionPage, section == SettingsTab.Interaction);
+            SetActive(_refs.MemoryPage, section == SettingsTab.Memory);
+            SetActive(_refs.AdvancedPage, section == SettingsTab.Advanced);
+            SetActive(_refs.PageLlm, !prompts);
+            SetActive(_refs.ConfigActions, !prompts);
+            SetActive(_refs.TestLlmButton, section == SettingsTab.Connection);
+            SetActive(_refs.PagePrompt, prompts);
+            MarkSelected(_refs.TabLlmButton, section == SettingsTab.Connection);
+            MarkSelected(_refs.TabInteractionButton, section == SettingsTab.Interaction);
+            MarkSelected(_refs.TabMemoryButton, section == SettingsTab.Memory);
+            MarkSelected(_refs.TabAdvancedButton, section == SettingsTab.Advanced);
+            MarkSelected(_refs.TabPromptButton, prompts);
+            if (prompts) UpdatePromptLayout();
+            else if (_refs.LlmScroll != null && _refs.LlmScroll.content != null)
+            {
+                LayoutRebuilder.ForceRebuildLayoutImmediate(_refs.LlmScroll.content);
+                _refs.LlmScroll.verticalNormalizedPosition = 1f;
+            }
             _tip?.ResetHover();
-            // ：大模型页现在整页可滚（行数 13→22）。切回来时回到顶部——
-            // 否则上次滚到底、再进来看到的是最后几行，会以为前面的参数没了。
-            if (llmTab && _refs.LlmScroll != null) _refs.LlmScroll.verticalNormalizedPosition = 1f;
+        }
+
+        private static void SetActive(GameObject obj, bool show)
+        {
+            if (obj != null && obj.activeSelf != show) obj.SetActive(show);
+        }
+
+        private static void MarkSelected(GameObject button, bool selected)
+        {
+            var marker = button != null ? button.transform.Find("Selected") : null;
+            if (marker != null) SetActive(marker.gameObject, selected);
+        }
+
+        private void ClearFieldError()
+        {
+            SetActive(_fieldError, false);
+            _fieldError = null;
+        }
+
+        private void ShowFieldError(InputField field, string message)
+        {
+            if (field != null)
+            {
+                var node = field.transform;
+                if (_refs.AdvancedPage != null && node.IsChildOf(_refs.AdvancedPage.transform))
+                    SwitchTab(SettingsTab.Advanced);
+                else if (_refs.MemoryPage != null && node.IsChildOf(_refs.MemoryPage.transform))
+                    SwitchTab(SettingsTab.Memory);
+                else if (_refs.InteractionPage != null && node.IsChildOf(_refs.InteractionPage.transform))
+                    SwitchTab(SettingsTab.Interaction);
+                else
+                    SwitchTab(SettingsTab.Connection);
+                var scroll = _refs.LlmScroll;
+                if (scroll != null && scroll.content != null && scroll.viewport != null)
+                {
+                    float overflow = scroll.content.rect.height - scroll.viewport.rect.height;
+                    if (overflow > 0f)
+                    {
+                        float fieldDistanceFromTop = scroll.content.rect.yMax - scroll.content.InverseTransformPoint(node.position).y;
+                        scroll.verticalNormalizedPosition = 1f - Mathf.Clamp01(
+                            (fieldDistanceFromTop - .45f * scroll.viewport.rect.height) / overflow);
+                    }
+                }
+                var marker = node.Find("ErrorState");
+                if (marker != null)
+                {
+                    ClearFieldError();
+                    _fieldError = marker.gameObject;
+                    SetActive(_fieldError, true);
+                }
+            }
+            SetStatus(message, StatusWarn);
         }
 
         // ------------------------------------------------------------------
@@ -590,6 +578,7 @@ namespace AgentLoopBridge
         {
             if (_refs == null || _ws == null) { SetStatus("未连接 Python", StatusWarn); return; }
 
+            ClearFieldError();
             // 显式校验：空/非法不再静默回退默认值，避免误重置。
             // 原先「自主交互一组默认隐藏、隐藏时不校验也不提交」的分支已废除：
             // 那些行现在常显（分组改版），必须参与校验/提交。
@@ -601,7 +590,7 @@ namespace AgentLoopBridge
             if (!TryParseFloatStrict(_refs.MinIntervalInput, out interval, "主动熔断间隔")) return;
             int dailyChance;
             if (!TryParseIntStrict(_refs.DailyChanceInput, out dailyChance, "每日触发概率")) return;
-            if (dailyChance < 0 || dailyChance > 100) { SetStatus("每日触发概率需 0-100", StatusWarn); return; }
+            if (dailyChance < 0 || dailyChance > 100) { ShowFieldError(_refs.DailyChanceInput, "每日触发概率需 0-100"); return; }
             int cdDays;
             if (!TryParseIntStrict(_refs.NpcCooldownDaysInput, out cdDays, "单人日冷却")) return;
             int cdReal;
@@ -621,7 +610,7 @@ namespace AgentLoopBridge
             {
                 string hdrErr;
                 headers = ParseHeaders(_refs.HeadersInput.text, out hdrErr);
-                if (headers == null) { SetStatus("自定义请求头格式不对：" + hdrErr, StatusWarn); return; }
+                if (headers == null) { ShowFieldError(_refs.HeadersInput, "自定义请求头格式不对：" + hdrErr); return; }
             }
             // 思考强度（可空，low/high/max）。**行没显示 = 不提交该键**（未探测 / 老 AB）——
             // 绝不用隐藏行的空值把用户手编的 reasoning_effort 冲掉（hasHeaders 同一条规矩）。
@@ -635,7 +624,7 @@ namespace AgentLoopBridge
                 if (reasoningEffort.Length > 0 && reasoningEffort != "low"
                     && reasoningEffort != "high" && reasoningEffort != "max")
                 {
-                    SetStatus("思考强度只接受 low / high / max（留空 = 不发送）", StatusWarn);
+                    ShowFieldError(_refs.ReasoningInput, "思考强度只接受 low / high / max（留空 = 不发送）");
                     return;
                 }
             }
@@ -646,14 +635,14 @@ namespace AgentLoopBridge
             if (hasRetain)
             {
                 if (!TryParseFloatStrict(_refs.RetainRatioInput, out retain, "保留原文比例")) return;
-                if (retain < 0.05 || retain > 0.6) { SetStatus("保留原文比例需 0.05-0.6（默认 0.16）", StatusWarn); return; }
+                if (retain < 0.05 || retain > 0.6) { ShowFieldError(_refs.RetainRatioInput, "保留原文比例需 0.05-0.6（默认 0.16）"); return; }
             }
             double threshold = 0.8;
             bool hasThreshold = _refs.ThresholdRatioInput != null;
             if (hasThreshold)
             {
                 if (!TryParseFloatStrict(_refs.ThresholdRatioInput, out threshold, "自动压缩阈值")) return;
-                if (threshold < 0.3 || threshold > 0.95) { SetStatus("自动压缩阈值需 0.3-0.95（默认 0.8）", StatusWarn); return; }
+                if (threshold < 0.3 || threshold > 0.95) { ShowFieldError(_refs.ThresholdRatioInput, "自动压缩阈值需 0.3-0.95（默认 0.8）"); return; }
             }
             bool hasCompactionOn = _refs.CompactionEnabledToggle != null;
             bool compactionOn = !hasCompactionOn || _refs.CompactionEnabledToggle.isOn;
@@ -675,22 +664,22 @@ namespace AgentLoopBridge
             if (_refs.LlmTimeoutInput != null && _refs.LlmTimeoutInput.text.Trim().Length > 0)
             {
                 if (!TryParseFloatStrict(_refs.LlmTimeoutInput, out llmTimeout, "流式超时")) return;
-                if (llmTimeout < 0) { SetStatus("流式超时不能为负（留空 = 不改这一项）", StatusWarn); return; }
-                if (llmTimeout > 600) { SetStatus("流式超时上限 600 秒（再大就等于关掉了这个闸）", StatusWarn); return; }
+                if (llmTimeout < 0) { ShowFieldError(_refs.LlmTimeoutInput, "流式超时不能为负（留空 = 不改这一项）"); return; }
+                if (llmTimeout > 600) { ShowFieldError(_refs.LlmTimeoutInput, "流式超时上限 600 秒（再大就等于关掉了这个闸）"); return; }
                 submitLlmTimeout = llmTimeout > 0;
             }
             if (_refs.LlmTimeoutNsInput != null && _refs.LlmTimeoutNsInput.text.Trim().Length > 0)
             {
                 if (!TryParseFloatStrict(_refs.LlmTimeoutNsInput, out llmTimeoutNs, "压缩超时")) return;
-                if (llmTimeoutNs < 0) { SetStatus("压缩超时不能为负（留空 = 不改这一项）", StatusWarn); return; }
-                if (llmTimeoutNs > 1800) { SetStatus("压缩超时上限 1800 秒", StatusWarn); return; }
+                if (llmTimeoutNs < 0) { ShowFieldError(_refs.LlmTimeoutNsInput, "压缩超时不能为负（留空 = 不改这一项）"); return; }
+                if (llmTimeoutNs > 1800) { ShowFieldError(_refs.LlmTimeoutNsInput, "压缩超时上限 1800 秒"); return; }
                 submitLlmTimeoutNs = llmTimeoutNs > 0;
             }
             if (_refs.LlmBudgetInput != null && _refs.LlmBudgetInput.text.Trim().Length > 0)
             {
                 if (!TryParseFloatStrict(_refs.LlmBudgetInput, out llmBudget, "硬顶")) return;
-                if (llmBudget < 0) { SetStatus("硬顶不能为负（留空 = 不改这一项）", StatusWarn); return; }
-                if (llmBudget > 3600) { SetStatus("硬顶上限 3600 秒", StatusWarn); return; }
+                if (llmBudget < 0) { ShowFieldError(_refs.LlmBudgetInput, "硬顶不能为负（留空 = 不改这一项）"); return; }
+                if (llmBudget > 3600) { ShowFieldError(_refs.LlmBudgetInput, "硬顶上限 3600 秒"); return; }
                 // ★ 0 在这里**会提交**（与上面三个键刻意相反）★：0 是硬顶的默认值、也是「不设限」，
                 //   玩家想关掉一个手编过的 150 只有这一条路 —— 若沿用"0 = 不提交"，填 0 等于什么都
                 //   不做，界面上看起来"改了却没生效"。config_store 的区间含 0，不会夹走它。
@@ -705,7 +694,7 @@ namespace AgentLoopBridge
                     // 上限 5 不是技术限制，是"别让一次手滑把最坏等待乘以 6"：
                     // 默认（没设硬顶）时玩家最坏等待 ≈ 首字看门狗 ×(retries+1)+退避，次数越多越久。
                     // 注意 0 在这里是**合法且会被提交**的（=明确要求不重试），不是"留空"。
-                    SetStatus("重试次数需 0-5（默认 1；总尝试 = 本值 + 1）", StatusWarn);
+                    ShowFieldError(_refs.LlmRetriesInput, "重试次数需 0-5（默认 1；总尝试 = 本值 + 1）");
                     return;
                 }
                 submitLlmRetries = true;
@@ -722,7 +711,7 @@ namespace AgentLoopBridge
                 if (!TryParseIntStrict(_refs.RoomSpeakersInput, out roomSpeakers, "群聊每轮发言人数上限")) return;
                 if (roomSpeakers < 1)
                 {
-                    SetStatus("群聊每轮发言人数上限至少为 1（默认 3；留空 = 不改这一项）", StatusWarn);
+                    ShowFieldError(_refs.RoomSpeakersInput, "群聊每轮发言人数上限至少为 1（默认 3；留空 = 不改这一项）");
                     return;
                 }
                 submitRoomSpeakers = true;
@@ -852,6 +841,7 @@ namespace AgentLoopBridge
         {
             if (_refs == null || _ws == null) { SetStatus("未连接 Python（WsClient 未启动）", StatusWarn); return; }
             if (_testInflight) { SetStatus("上一次测试还没回来，稍候…", StatusDim); return; }
+            ClearFieldError();
 
             // headers 先在本地解析：格式错就没必要发这一趟 RPC，而且当场报错更即时
             bool hasHeaders = _refs.HeadersInput != null;
@@ -860,7 +850,7 @@ namespace AgentLoopBridge
             {
                 string hdrErr;
                 headers = ParseHeaders(_refs.HeadersInput.text, out hdrErr);
-                if (headers == null) { SetStatus("自定义请求头格式不对：" + hdrErr, StatusWarn); return; }
+                if (headers == null) { ShowFieldError(_refs.HeadersInput, "自定义请求头格式不对：" + hdrErr); return; }
             }
 
             var p = new JObject
@@ -931,9 +921,9 @@ namespace AgentLoopBridge
                         _reasoningRowShown = true;
                         var row = _refs.ReasoningInput.transform.parent;
                         if (row != null) row.gameObject.SetActive(true);
-                        RelabelRow(_refs.ReasoningInput, verdict == "no_think"
-                            ? "思考强度（该模型未观测到思维链）"
-                            : "思考强度（已探测支持）");
+                        if (_refs.ReasoningNote != null) _refs.ReasoningNote.text = verdict == "no_think"
+                            ? "未观测到思维链"
+                            : "已探测到支持";
                         // ★ 探测到思考模式真实可用 → 自动填 low 兜底档（09-21 用户拍板）。
                         //   只在**空行**时填：config 里已存过别的档位（回填在框里）不许覆盖 ——
                         //   那是用户的显式选择，重测一次就把 high 悄悄改成 low 属于静默改配置。
@@ -1278,6 +1268,7 @@ namespace AgentLoopBridge
             // 清旧项（IL2CPP：索引循环，禁 foreach(Transform)）
             for (int i = content.childCount - 1; i >= 0; i--)
                 UnityEngine.Object.Destroy(content.GetChild(i).gameObject);
+            _fileSelections.Clear();
             _tip?.Clear();               // 旧行已销毁，悬停登记一并清（表单行下方重登记）
             RegisterFormTooltips();
 
@@ -1296,9 +1287,16 @@ namespace AgentLoopBridge
                 // label 由 Python 下发优先（虚拟条目「自我人设（玩家）」需要自定义显示名），
                 // 缺失才回落到"分组中文名/文件名"——老端兼容。
                 string disp = item?["label"]?.ToString();
-                if (label != null)
-                    label.text = string.IsNullOrEmpty(disp) ? (GroupCn(group) + "/" + name) : disp;
+                string fullLabel = string.IsNullOrEmpty(disp) ? (GroupCn(group) + "/" + name) : disp;
+                string shownLabel = Trunc(fullLabel, 38);
+                if (label != null) label.text = shownLabel;
 
+                var marker = clone.transform.Find("Selected");
+                if (marker != null)
+                {
+                    _fileSelections[path] = marker.gameObject;
+                    SetActive(marker.gameObject, path == _currentPath);
+                }
                 string captured = path; // 闭包捕获局部副本
                 ClickUtils.Attach(clone.GetComponent<Button>(), () => SelectFile(captured));
 
@@ -1319,6 +1317,7 @@ namespace AgentLoopBridge
                 // 悬停说明：Python list_prompts 下发的 desc 优先，缺失用 C# 分组规则兜底
                 string desc = item?["desc"]?.ToString();
                 if (string.IsNullOrEmpty(desc)) desc = FallbackFileTip(group, name);
+                if (shownLabel != fullLabel) desc = fullLabel + "\n" + desc;
                 _tip?.Register(clone.GetComponent<RectTransform>(), desc);
             }
         }
@@ -1366,12 +1365,14 @@ namespace AgentLoopBridge
             // 切走前保存当前编辑内容到全量缓存，避免未点保存就丢
             if (!string.IsNullOrEmpty(_currentPath) && _refs.PromptInput != null)
                 _promptCache[_currentPath] = _refs.PromptInput.text ?? "";
+            if (_fileSelections.TryGetValue(_currentPath, out var previous)) SetActive(previous, false);
             _currentPath = path;
+            if (_fileSelections.TryGetValue(path, out var selected)) SetActive(selected, true);
             bool virtualItem = IsVirtualConfigPath(path);
             if (_refs.CurrentFileLabel != null)
                 _refs.CurrentFileLabel.text = virtualItem
                     ? "正在编辑: 自我人设（存于 config.json，对所有 NPC 生效）"
-                    : "正在编辑: " + path;
+                    : "正在编辑: " + Trunc(path, 72);
             if (virtualItem)
             {
                 // 不调 read_prompt：它**不是文件**（Python 对 config: 路径显式拒绝）。
@@ -1816,60 +1817,6 @@ namespace AgentLoopBridge
         }
         private bool _rowRectWarned;   // 取不到行只吼一次（每行都吼会刷屏）
 
-        /// <summary>
-        /// 就地改某个参数行的标签文案：预制件里标签是**写死的**（如「RPC 超时秒（重启生效）」），
-        /// 而生效方式随 Python 侧是否做了热生效而变——文案不跟着改就会骗人（用户会以为必须重启）。
-        /// 行内标签节点名固定为 "Label"（与 ConfigUiBuilder.MakeFormRow 同构）；找不到只记日志，不抛。
-        /// </summary>
-        private static void RelabelRow(Component field, string newLabel)
-        {
-            try
-            {
-                if (field == null || field.transform == null || field.transform.parent == null) return;
-                var row = field.transform.parent;
-                for (int i = 0; i < row.childCount; i++)
-                {
-                    var child = row.GetChild(i);
-                    if (child == null || child.name != "Label") continue;
-                    var txt = child.GetComponent<Text>();
-                    if (txt == null || txt.text == newLabel) return;
-                    txt.text = newLabel;
-                    P("[ConfigPresenter] 标签已更新：" + row.name + " → " + newLabel);
-                    return;
-                }
-                P("[ConfigPresenter] 未找到标签节点（row=" + row.name + "），文案保持原样");
-            }
-            catch (Exception e) { P("[ConfigPresenter] RelabelRow: " + e.Message); }
-        }
-
-        /// <summary>
-        /// 就地纠正「小数参数行」的输入框校验类型（实机 bug 修复）。
-        ///
-        /// 为什么必须有这个方法：AB 预制件是**权威**的（AB 构建下不走 ConfigUiBuilder，
-        /// 那里写的 <c>ContentType.DecimalNumber</c> 是死代码），而预制件里这两个框是从
-        /// 整数框 PortRow 克隆来的，Integer 校验被一并继承。C# 侧若不纠正，就只剩
-        /// 「改预制件 → 重打 AB → 重新导出 → 玩家更新」一条路；本方法让**手上这份老 AB 也能救**，
-        /// 与 <see cref="AbConfigPanel.EnsureScrollInputTarget"/> 是同一个思路（两边都修，
-        /// 老包靠代码兜底、新包靠预制件）。
-        ///
-        /// 只动 <c>contentType</c> 一个属性：uGUI 的 <c>EnforceContentType()</c> 会连带把
-        /// <c>m_KeyboardType</c>（NumberPad→DecimalPad）与 <c>m_CharacterValidation</c>
-        /// （Integer→Decimal）一起改对，不必逐个字段写。**不会清空已有文本**（只改校验器）。
-        /// </summary>
-        private static void EnsureDecimalInput(InputField field, string label)
-        {
-            try
-            {
-                if (field == null) return;
-                if (field.contentType == InputField.ContentType.DecimalNumber) return;
-                var before = field.contentType;
-                field.contentType = InputField.ContentType.DecimalNumber;
-                P("[ConfigPresenter] " + label + " 输入框校验类型已纠正：" + before + " → DecimalNumber"
-                  + "（预制件里是整数框克隆来的，会吞小数点；已就地修好，无需重打 AB）");
-            }
-            catch (Exception e) { P("[ConfigPresenter] EnsureDecimalInput(" + label + "): " + e.Message); }
-        }
-
         // ------------------------------------------------------------------
         // 小工具
         // ------------------------------------------------------------------
@@ -1913,7 +1860,7 @@ namespace AgentLoopBridge
         {
             string s = field?.text?.Trim() ?? "";
             if (int.TryParse(s, out value)) return true;
-            SetStatus(label + " 需要整数，当前值: " + (s.Length==0?"(空)":s), StatusWarn);
+            ShowFieldError(field, label + "需要整数");
             return false;
         }
 
@@ -1921,15 +1868,15 @@ namespace AgentLoopBridge
         {
             string s = field?.text?.Trim() ?? "";
             if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return true;
-            SetStatus(label + " 需要数字，当前值: " + (s.Length==0?"(空)":s), StatusWarn);
+            ShowFieldError(field, label + "需要数字");
             return false;
         }
 
         /// <summary>写状态栏第一行（操作反馈）。诊断尾行由 <see cref="RenderStatus"/> 叠加。</summary>
-        private void SetStatus(string msg, Color color)
+        private void SetStatus(string msg, StatusKind kind)
         {
             _lastStatusMsg = msg ?? "";
-            _lastStatusColor = color;
+            _lastStatusKind = kind;
             RenderStatus();
         }
 
@@ -1959,27 +1906,18 @@ namespace AgentLoopBridge
             RenderStatus();
         }
 
-        /// <summary>重画状态栏：第一行 = 最近一次操作反馈，第二行 = 粘性诊断（有才画）。
-        ///
-        /// ⚠ 颜色必须取**诊断**的警示色，而不是第一行的颜色（自查发现并修正）：
-        ///   StatusLabel 是**一个** Text 组件 —— 两行文字共用一个 color 字段。
-        ///   原先用 `_lastStatusColor` 会让"测试连接成功"（绿）把"⚠ 未找到入口"也染成绿色
-        ///   —— 视觉上像一切正常，与文字内容自相矛盾。有诊断时一律走警示色：
-        ///   那才是玩家此刻**最需要看见**的信息，第一行的绿/灰让位给它。</summary>
         private void RenderStatus()
         {
             if (_refs?.StatusLabel == null) return;
-            string head = _lastStatusMsg ?? "";
-            if (_stickyDiag.Length > 0)
-            {
-                _refs.StatusLabel.text = (head.Length > 0 ? head + "\n" : "") + _stickyDiag;
-                _refs.StatusLabel.color = StatusWarn;   // 诊断在 = 当前是故障态，整条走警示色
-            }
-            else
-            {
-                _refs.StatusLabel.text = head;
-                _refs.StatusLabel.color = _lastStatusColor;
-            }
+            var kind = _stickyDiag.Length == 0 ? _lastStatusKind : StatusWarn;
+            Text active = kind == StatusOk ? _refs.StatusOkLabel :
+                          kind == StatusWarn ? _refs.StatusWarnLabel : _refs.StatusLabel;
+            if (active == null) active = _refs.StatusLabel;
+            SetActive(_refs.StatusLabel.gameObject, active == _refs.StatusLabel);
+            if (_refs.StatusOkLabel != null) SetActive(_refs.StatusOkLabel.gameObject, active == _refs.StatusOkLabel);
+            if (_refs.StatusWarnLabel != null) SetActive(_refs.StatusWarnLabel.gameObject, active == _refs.StatusWarnLabel);
+            var msg = _lastStatusMsg ?? "";
+            active.text = _stickyDiag.Length == 0 ? msg : (msg.Length == 0 ? _stickyDiag : msg + "\n" + _stickyDiag);
         }
     }
 }

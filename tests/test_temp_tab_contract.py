@@ -141,13 +141,17 @@ def test_three_layer_merge_priority():
     i_exists = body.index("_contacts.Exists")
     i_add = body.index("_contacts.Add(e)")
     assert i_exists < i_add, "查重必须在 `Add` 之前"
-    # 三层合并必须在两个入口都被调用（Show / OnStoreChanged），漏一个就有一条路看不到新人。
-    # 计数口径：`MergeHeardIntoContacts();` 带分号 ⇒ **只计调用点**（定义行不带分号）。
-    calls = pres.count("MergeHeardIntoContacts();")
-    assert calls >= 2, (
-        f"`MergeHeardIntoContacts();` 只有 {calls} 处调用 —— "
-        "必须覆盖 Show（首次打开）与 OnStoreChanged（数据变更）两个入口"
-    )
+    # 开窗与变更共享同一次合并逻辑；变更帧内合并一次，避免重复构建和卡顿。
+    merged = _method_body(pres, "private void MergeVisibleContacts()")
+    assert "MergeHeardIntoContacts();" not in merged
+    assert "_heardRowsCurrent = false;" in merged
+    render = _method_body(pres, "private void RenderCurrent()")
+    assert render.count("MergeHeardIntoContacts();") == 1
+    guard = "if (_contactsReady && !_heardRowsCurrent && (_search.Length > 0 || _tab == Tab.Temp))"
+    assert guard in render and render.index(guard) < render.index("MergeHeardIntoContacts();")
+    assert "MergeVisibleContacts();" in _method_body(pres, "private void RefreshAfterOpen()")
+    assert "MergeVisibleContacts();" in _method_body(pres, "private void Update()")
+    assert "_storeRefreshPending = true;" in _method_body(pres, "private void OnStoreChanged()")
 
 
 def test_temp_layer_does_not_resurrect_dead_or_self():
@@ -249,37 +253,12 @@ def test_heard_loaded_flag_exists():
     assert "ContactStore.HeardLoaded" in pres, "状态条没用到它（空名单会说成'还没有'）"
 
 
-# ---------------------------------------------------------------- ⑥ Tab 运行时克隆
+# ---------------------------------------------------------------- ⑥ 真实预制件页签
 
-def test_temp_tab_is_runtime_built_not_in_prefab():
-    """「临时」Tab 走运行时克隆 —— 必须在 C# 里建，**不许**指望预制件里有。
-
-    这条钉的是"旧 `.ab` 也能用"：预制件不由本仓库维护（在 AB 打包工程里），
-    若改成"必须在预制件里多一个节点"，旧包装配时会缺节点 → 而且失败是**静默**的
-    （`Find` 拿不到只返回 null）。运行时克隆则最坏只是少一个页签。
-    """
-    builder = _read("UI/ContactUiBuilder.cs")
-    assert "public static GameObject BuildTabPill(" in builder, "缺运行时克隆 Tab 的工厂"
-
+def test_temp_tab_is_bound_to_authored_button():
+    panel = _read("UI/AbContactPanel.cs")
     pres = _read("UI/ContactPresenter.cs")
-    body = _method_body(pres, "private void EnsureTempTab()")
-    assert "ContactUiBuilder.BuildTabPill(" in body, "「临时」Tab 没走运行时克隆"
-    assert "LayoutTabsEqually" in body, (
-        "加了第四个 Tab 却没重排 —— 新胶囊会叠在「群聊」上，"
-        "uGUI 只给最上层 raycast ⇒ 表现为某个 Tab 点不动，且零报错"
-    )
-    # 克隆不带走运行期 AddListener，必须补挂
-    assert "ClickUtils.Attach(GetButton(pill)" in body, \
-        "克隆出来的 Tab 没补挂点击（Instantiate 只复制序列化状态，Init 里那次 Attach 早跑了）"
-
-
-def test_tab_layout_is_equal_split_formula():
-    """四个 Tab 的几何必须是**段公式**，不许出现写死的分段锚点。"""
-    builder = _read("UI/ContactUiBuilder.cs")
-    body = _method_body(builder, "public static void LayoutTabsEqually(Transform tabs, GameObject[] pills, float width)")
-    assert "(float)seg / n" in body and "(float)(seg + 1) / n" in body, "锚点必须是段公式"
-    # 只查"写死的段边界"（0.25/0.5/0.75），不查 0.5 —— pivot 本来就该是 0.5 居中。
-    for hard in ("0.25f", "0.75f"):
-        assert hard not in body, f"写死了分段锚点 {hard} —— 段数一变就会漂移"
-    assert "anchorMin = new Vector2(a0, 0f)" in body and "anchorMax = new Vector2(a1, 1f)" in body, \
-        "锚点必须用算出来的 a0/a1"
+    assert 'r.TabTempButton = FindGo(root, "BG/Tabs/TabTempBtn")' in panel
+    assert 'missing.Add("BG/Tabs/TabTempBtn")' in panel
+    assert "ClickUtils.Attach(GetButton(_refs?.TabTempButton), () => SwitchTab(Tab.Temp))" in pres
+    assert "BuildTabPill(" not in pres and "LayoutTabsEqually(" not in pres

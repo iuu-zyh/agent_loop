@@ -11,12 +11,12 @@
 ///   · **多图从左到右**依次排列；
 ///   · **不要任何染色/滤镜**，缩略图原样显示。
 ///
-/// 实现要点（全在规避风险，没有一处动 AB 预制体）：
-///   · **不改预制体**：运行时在输入框**同级**新建节点。父级可能是 LayoutGroup，故加
-///     `LayoutElement.ignoreLayout = true` —— 布局组会跳过它，原布局零扰动。
-///   · **容器同宽同锚点**：预览容器的 anchors/sizeDelta.x 与输入框保持一致 ⇒ 它的左缘
-///     **就是**输入框的左缘，"左对齐"自然成立，不需要任何 world→local 坐标换算。
-///     格子再以 pivot.x=0 从容器左缘依次排开 ⇒ 从左到右。
+/// 实现要点（12-15 起外观全部在预制件）：
+///   · **预制件节点**：`BG/Input/AttachPreview`（自带 `LayoutElement.ignoreLayout = true`
+///     与隐藏的 `Thumb` 模板）由 `prefab_patch_chat_components.py` 补入。父级是 LayoutGroup，
+///     `ignoreLayout` 让布局组跳过它，原布局零扰动。代码只做绑定 + 克隆 `Thumb` + 贴纹理。
+///   · **容器与输入框同级**：预览容器与输入框同锚点/同宽度，左对齐自然成立；
+///     格子以 pivot.x=0 从容器左缘依次排开 ⇒ 从左到右。
 ///   · **绘制顺序**：Unity UI 里**子节点画在父节点之上**。首版把描边做成 cell 的子节点，
 ///     结果那层半透明描边**整个盖住了缩略图**，实机表现为"整张图蒙了一层绿"
 ///     （用户反馈"绿色滤镜很丑"）。现结构改为：cell（空壳）→ 兄弟 Border（先画）+ Photo
@@ -39,12 +39,34 @@ namespace AgentLoopBridge
         private const int ThumbPad = 6;        // 缩略图间距
         private const int DecodeSide = 160;    // 解码边长（> ThumbSide，留缩放余量）
         private const float Gap = 8f;          // 与输入框的垂直间距
-        private const float BorderPx = 1.5f;   // 描边宽度（描边在照片外沿露出这么多）
-        private const float RemoveSide = 19f;  // ✕ 按钮边长（够点，又不盖住图）
 
         private static GameObject _root;
+        private static GameObject _thumbTpl;
         private static readonly List<Texture2D> _texs = new List<Texture2D>();
         private static string _key;            // 当前显示的路径集合指纹（去重用）
+
+        /// <summary>绑定预制件里的预览条（`ChatWindowRefs.AttachPreview`/`AttachThumbTemplate`）。
+        /// 幂等；节点缺失时记日志并保持不可用。由 `ChatWindow.Init` 在开窗装配时调用。</summary>
+        public static void Bind(ChatWindowRefs refs)
+        {
+            try
+            {
+                _root = refs != null ? refs.AttachPreview : null;
+                _thumbTpl = refs != null ? refs.AttachThumbTemplate : null;
+                _texs.Clear();
+                _key = null;
+                if (_root != null && _root.activeSelf) _root.SetActive(false);
+                if (_thumbTpl != null && _thumbTpl.activeSelf) _thumbTpl.SetActive(false);
+                if (_root == null || _thumbTpl == null)
+                    ModMain.P("[ImageInput] 预制件缺 BG/Input/AttachPreview（或 Thumb 模板）→ 附件预览不可用");
+            }
+            catch (Exception e)
+            {
+                try { ModMain.P("[ImageInput] 预览绑定失败: " + e.Message); } catch { }
+                _root = null;
+                _thumbTpl = null;
+            }
+        }
 
         /// <summary>显示/刷新预览。paths 为空 → 隐藏。key 由调用方给（= 输入框文本 + 待附图集合，
         /// 见 ChatPresenter.PreviewKey），与上次相同则**直接返回**（避免重复解码）。
@@ -60,34 +82,29 @@ namespace AgentLoopBridge
                     _key = null;
                     return;
                 }
-                if (key == _key && _root != null) return;   // 没变，不重建
-                Hide();
+                if (key == _key && _root != null && _root.activeSelf) return;   // 没变，不重建
+                ClearThumbs();
                 _key = key;
-                if (input == null) return;
+                if (input == null || _root == null || _thumbTpl == null) return;
                 var irt = input.GetComponent<RectTransform>();
                 if (irt == null || irt.parent == null) return;
 
                 int n = Mathf.Min(paths.Count, Mathf.Max(1, maxCount));
                 float rowW = n * ThumbSide + (n - 1) * ThumbPad;
 
-                // 容器：与输入框**同锚点、同宽度** ⇒ 左缘即输入框左缘（左对齐由此天然成立）
-                var go = new GameObject("ImageAttachPreview");
-                _root = go;
-                var rt = go.AddComponent<RectTransform>();
-                rt.SetParent(irt.parent, false);
-                var le = go.AddComponent<LayoutElement>();   // ★ 让布局组跳过它，原布局零扰动
-                le.ignoreLayout = true;
+                // 预制件里的容器挂在 `BG/Input` 下（输入框的同级）。先让它的锚点与输入框一致，
+                // 保证"容器左缘 = 输入框左缘"（左对齐）；宽度由上面的 n 决定摆放，不改 Rect。
+                var rt = UiRects.Of(_root.transform);
+                if (rt == null) return;
                 rt.anchorMin = irt.anchorMin;
                 rt.anchorMax = irt.anchorMax;
                 rt.pivot = irt.pivot;
                 rt.sizeDelta = new Vector2(irt.sizeDelta.x, ThumbSide);
-                // 让容器**下缘**落在输入框**上缘**之上 Gap 处（一般式，对任意 pivot 都成立）：
-                //   容器下缘 = 容器pos.y − ThumbSide*pivot.y
-                //   输入框上缘 = 框pos.y + 框高*(1−pivot.y)
                 float py = irt.pivot.y;
                 rt.anchoredPosition = new Vector2(irt.anchoredPosition.x,
                     irt.anchoredPosition.y + irt.rect.height * (1f - py) + Gap + ThumbSide * py);
-                go.transform.SetAsLastSibling();             // 画在输入框之上
+                _root.transform.SetAsLastSibling();          // 画在输入框之上
+                if (!_root.activeSelf) _root.SetActive(true);
 
                 int made = 0;
                 for (int i = 0; i < paths.Count && made < n; i++)
@@ -121,88 +138,72 @@ namespace AgentLoopBridge
         }
 
         /// <summary>
-        /// 一格缩略图。**结构必须是三个兄弟**（Unity UI 里后建的画在上面）：
-        ///     cell（纯壳）
-        ///       ├─ Border（先画，比 cell 每边大 BorderPx）
-        ///       ├─ Photo （后画，正好铺满 cell）→ 盖住描边，只在四周露出 BorderPx 的环
-        ///       └─ Remove（最后画，压着右上角的 ✕）
-        /// 首版把 Border 做成 cell 的子节点、RawImage 挂在 cell 上 —— Unity UI **子节点画在父节点
-        /// 之上**，于是描边把照片整个盖住，实机就是"整张图蒙了一层绿"。
+        /// 一格缩略图：克隆预制件 `Thumb` 模板（内部已是三个兄弟顺序：Border 先画、Photo 后画、
+        /// Remove 最后画 —— 见模板结构），只贴纹理、改位置、挂 ✕ 回调。
         /// </summary>
         private static void MakeCell(RectTransform parent, Texture2D tex, int index,
                                      string path, Action<string> onRemove)
         {
-            var cell = new GameObject("Thumb" + index);
-            var crt = cell.AddComponent<RectTransform>();
-            crt.SetParent(parent, false);
-            crt.anchorMin = crt.anchorMax = new Vector2(0f, 0.5f);   // 贴容器左缘
-            crt.pivot = new Vector2(0f, 0.5f);                       // pivot.x=0 ⇒ 从左到右依次排
-            crt.sizeDelta = new Vector2(ThumbSide, ThumbSide);
-            crt.anchoredPosition = new Vector2(index * (ThumbSide + ThumbPad), 0f);
+            if (_thumbTpl == null) return;
+            var cell = TemplateUtils.Instantiate(_thumbTpl, parent);
+            if (cell == null) return;
+            cell.name = "Thumb" + index;
+            var crt = UiRects.Of(cell.transform);
+            if (crt != null)
+            {
+                crt.anchorMin = crt.anchorMax = new Vector2(0f, 0.5f);   // 贴容器左缘
+                crt.pivot = new Vector2(0f, 0.5f);                       // pivot.x=0 ⇒ 从左到右依次排
+                crt.sizeDelta = new Vector2(ThumbSide, ThumbSide);
+                crt.anchoredPosition = new Vector2(index * (ThumbSide + ThumbPad), 0f);
+            }
 
-            // ① 描边（先画）：中性深色细环 —— 白底截图贴浅色面板上，没描边看不出边界。
-            //    用中性色而不是主题绿：绿描边一旦因绘制顺序出问题就会变成"绿色滤镜"，很丑。
-            var bd = new GameObject("Border");
-            var brt = bd.AddComponent<RectTransform>();
-            bd.AddComponent<CanvasRenderer>();
-            brt.SetParent(crt, false);
-            brt.anchorMin = Vector2.zero; brt.anchorMax = Vector2.one;
-            brt.offsetMin = new Vector2(-BorderPx, -BorderPx);
-            brt.offsetMax = new Vector2(BorderPx, BorderPx);
-            var bimg = bd.AddComponent<Image>();
-            bimg.color = new Color(0.12f, 0.12f, 0.14f, 0.55f);
-            bimg.raycastTarget = false;
+            // ② 照片：原样显示，不做任何染色
+            var photoT = cell.transform.Find("Photo");
+            var raw = photoT != null ? photoT.GetComponent<RawImage>() : null;
+            if (raw != null)
+            {
+                raw.texture = tex;
+                raw.color = Color.white;      // ★ 必须显式给白：非白会当整体染色
+                raw.raycastTarget = false;
+            }
 
-            // ② 照片（后画，盖在上面）—— 原样显示，**不做任何染色**
-            var ph = new GameObject("Photo");
-            var prt = ph.AddComponent<RectTransform>();
-            ph.AddComponent<CanvasRenderer>();
-            prt.SetParent(crt, false);
-            prt.anchorMin = Vector2.zero; prt.anchorMax = Vector2.one;
-            prt.offsetMin = Vector2.zero; prt.offsetMax = Vector2.zero;
-            var raw = ph.AddComponent<RawImage>();
-            raw.texture = tex;
-            raw.color = Color.white;      // ★ 必须显式给白：非白会当整体染色
-            raw.raycastTarget = false;
-
-            // ③ ✕（最后建 ⇒ 画在最上面）：待附图只活在内存里，输入框没有文本可删，
-            //    取消这张图**只有这一个入口**，所以它必须一直在、不能做成 hover 才出现。
+            // ③ ✕（待附图只活在内存里，输入框没有文本可删，取消只有这一个入口）
+            var rmT = cell.transform.Find("Remove");
             if (onRemove == null || string.IsNullOrEmpty(path)) return;
-            var rm = new GameObject("Remove");
-            var rrt = rm.AddComponent<RectTransform>();
-            rrt.SetParent(crt, false);
-            rrt.anchorMin = rrt.anchorMax = new Vector2(1f, 1f);
-            rrt.pivot = new Vector2(1f, 1f);
-            rrt.sizeDelta = new Vector2(RemoveSide, RemoveSide);
-            rrt.anchoredPosition = new Vector2(2f, -2f);   // 压右上角，往描边外探出一点好点
-            var rbg = rm.AddComponent<Image>();
-            rbg.color = new Color(0.10f, 0.10f, 0.12f, 0.86f);
-            rbg.raycastTarget = true;                      // Button 要有Graphic才收得到点击
-
-            var lb = new GameObject("Label");
-            var lrt = lb.AddComponent<RectTransform>();
-            lb.AddComponent<CanvasRenderer>();
-            lrt.SetParent(rrt, false);
-            lrt.anchorMin = Vector2.zero; lrt.anchorMax = Vector2.one;
-            lrt.offsetMin = Vector2.zero; lrt.offsetMax = Vector2.zero;
-            var txt = lb.AddComponent<Text>();
-            txt.font = ChatUiBuilder.ResolveSharedFont();
-            txt.text = "✕";
-            txt.fontSize = 12;
-            txt.alignment = TextAnchor.MiddleCenter;
-            txt.color = new Color(1f, 1f, 1f, 0.92f);
-            txt.raycastTarget = false;                      // 点击归 ✕ 底板，不归字
-
-            var btn = rm.AddComponent<Button>();
-            btn.targetGraphic = rbg;
-            ClickUtils.Attach(btn, () => onRemove(path));
+            if (rmT == null) return;
+            if (!rmT.gameObject.activeSelf) rmT.gameObject.SetActive(true);
+            var btn = rmT.GetComponent<Button>();
+            if (btn != null)
+            {
+                ClickUtils.Attach(btn, () => onRemove(path));
+            }
         }
 
-        /// <summary>销毁预览节点与其纹理（纹理是我们 new 的，必须自己 Destroy，否则泄漏）。</summary>
+        /// <summary>隐藏预览并销毁克隆出来的格子与纹理（纹理是我们 new 的，必须自己 Destroy）。
+        /// 预制件根节点只隐藏，不 Destroy。</summary>
         public static void Hide()
         {
-            try { if (_root != null) UnityEngine.Object.Destroy(_root); } catch { }
-            _root = null;
+            ClearThumbs();
+            try { if (_root != null && _root.activeSelf) _root.SetActive(false); } catch { }
+        }
+
+        private static void ClearThumbs()
+        {
+            if (_root != null)
+            {
+                var kids = new List<Transform>();
+                for (int i = 0; i < _root.transform.childCount; i++)
+                {
+                    var k = _root.transform.GetChild(i);
+                    if (k == null) continue;
+                    if (_thumbTpl != null && k.gameObject == _thumbTpl) continue;
+                    kids.Add(k);
+                }
+                for (int i = 0; i < kids.Count; i++)
+                {
+                    try { kids[i].SetParent(null, false); UnityEngine.Object.Destroy(kids[i].gameObject); } catch { }
+                }
+            }
             for (int i = 0; i < _texs.Count; i++)
             {
                 try { if (_texs[i] != null) UnityEngine.Object.Destroy(_texs[i]); } catch { }

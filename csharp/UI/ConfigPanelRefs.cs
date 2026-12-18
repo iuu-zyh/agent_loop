@@ -1,10 +1,5 @@
 /// <summary>
-/// 配置 UI 构建产物引用包 —— 纯数据类（非 MonoBehaviour，仿 ChatWindowRefs）。
-///
-/// 职责只有一项：把 ConfigUiBuilder 搭好的整棵 UGUI 节点树握在手里，
-/// 让 ConfigPresenter 通过字段访问，而不是到处 Find/GetComponent。
-/// 没有任何方法，也不持有逻辑。节点命名与 UIChatAi 同契约（BG/ 前缀，供未来 AB 版复用）。
-/// </summary>
+/// 真实 UIConfigAi 预制件的绑定引用。界面布局、颜色和组件均由资产定义。
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -21,14 +16,20 @@ namespace AgentLoopBridge
         public RectTransform Window;
         /// <summary>关闭按钮（✕）</summary>
         public GameObject CloseButton;
+        public GameObject NoticeButton;
         /// <summary>状态条（保存结果 / 生效提示，底部一行）</summary>
         public Text StatusLabel;
+        public Text StatusOkLabel;
+        public Text StatusWarnLabel;
 
         // ---- Tab 页切换 ----
         /// <summary>「大模型」Tab 按钮</summary>
         public GameObject TabLlmButton;
         /// <summary>「提示词」Tab 按钮</summary>
         public GameObject TabPromptButton;
+        public GameObject TabInteractionButton, TabMemoryButton, TabAdvancedButton;
+        public GameObject ConnectionPage, InteractionPage, MemoryPage, AdvancedPage;
+        public GameObject ConfigActions;
         /// <summary>大模型设置页（表单）</summary>
         public GameObject PageLlm;
         /// <summary>提示词编辑页</summary>
@@ -53,6 +54,7 @@ namespace AgentLoopBridge
         /// 重则整个回合 400。可空 —— 老 AB / 从未探测时这一行不存在或不显示。
         /// </summary>
         public InputField ReasoningInput;
+        public Text ReasoningNote;
         /// <summary>
         /// 「测试连接」按钮（test_llm RPC）：拿**表单当前值**真调一次模型，把失败原因显示在状态条。
         /// 可空 —— 老预制件没有这个节点时按钮不出现，其余功能照常（见 AbConfigPanel.MissingCritical）。
@@ -157,8 +159,8 @@ namespace AgentLoopBridge
         /// </summary>
         public GameObject ResetPromptButton;
 
-        // ---- 悬停气泡模板（可选：预制件经「补气泡模板」编辑器菜单添加；缺失时 ConfigPresenter 运行时现造）----
-        /// <summary>气泡浮层（深色圆角半透明底；raycast 已关不挡点击；节点契约 BG/Tooltip）</summary>
+        // ---- 悬停气泡模板（由预制件定义；旧包缺失时不运行期搭建）----
+        /// <summary>气泡浮层（深色圆角半透明底；raycast 已关不挡点击；节点契约 Tooltip）</summary>
         public GameObject TooltipGo;
         /// <summary>气泡正文 Text（子节点契约 TooltipText）</summary>
         public Text TooltipText;

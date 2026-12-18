@@ -715,7 +715,7 @@ namespace AgentLoopBridge
             txt.text = text ?? "";
             txt.fontSize = 14;
             txt.color = color;
-            txt.font = ChatUiBuilder.ResolveSharedFont();
+            txt.font = ChatTemplates.BodyFont != null ? ChatTemplates.BodyFont : ChatUiBuilder.ResolveReadableFont(null);
             txt.fontStyle = FontStyle.Bold;
             txt.alignment = align;
             txt.raycastTarget = false;
@@ -748,10 +748,49 @@ namespace AgentLoopBridge
         }
     }
 
+    /// <summary>对话窗折叠行用到的预制件模板引用（12-15 起 `ThinkGroup` / `SummaryGroup`
+    /// 不再是 `new GameObject` 现搭，模板来自 `UIChatAi.prefab` 的 `BG/Templates/`）。
+    /// 由 `ChatWindow.Init` 在装配时调 `Bind(refs)` 写入。</summary>
+    internal static class ChatTemplates
+    {
+        public static GameObject ThinkGroup;
+        public static GameObject SummaryGroup;
+        public static Font BodyFont;
+
+        public static void Bind(ChatWindowRefs refs)
+        {
+            ThinkGroup = refs != null ? refs.ThinkGroupTemplate : null;
+            SummaryGroup = refs != null ? refs.SummaryGroupTemplate : null;
+            BodyFont = null;
+            if (refs != null)
+            {
+                var bubble = refs.NpcRowTemplate != null ? refs.NpcRowTemplate.transform.Find("NpcBubble") : null;
+                var sample = bubble != null ? bubble.GetComponentInChildren<Text>(true) : null;
+                BodyFont = ChatUiBuilder.ResolveReadableFont(sample);
+                // 先统一运行时模板再克隆；工具目录缓存重绑时也不会带回装饰字体。
+                ChatUiBuilder.ApplyReadableFont(refs.StepGroupTemplate, BodyFont);
+                ChatUiBuilder.ApplyReadableFont(ThinkGroup, BodyFont);
+                ChatUiBuilder.ApplyReadableFont(SummaryGroup, BodyFont);
+                ChatUiBuilder.ApplyReadableFont(refs.ToolPanel, BodyFont);
+                ChatUiBuilder.ApplyReadableFont(refs.CompactEditPanel, BodyFont);
+            }
+            if (ThinkGroup == null || SummaryGroup == null)
+            {
+                try
+                {
+                    ModMain.P("[ChatTemplates] 预制件缺折叠行模板 ThinkGroup=" + (ThinkGroup != null)
+                              + " SummaryGroup=" + (SummaryGroup != null) + "（老 AB？折叠行会退化成空行）");
+                }
+                catch { }
+            }
+        }
+    }
+
     /// <summary>
     /// 内心思量折叠容器（think 通道）：Header 默认收起显示字数，点击展开全文；
     /// 流式增量 AppendDelta 实时涨字数（展开时才刷新正文，省 Canvas rebuild）。
-    /// 纯代码构建（不依赖预制体模板），AB 版与代码版均可直接用。
+    /// 外观来自预制件 `BG/Templates/ThinkGroup`（Image+Button+VLG+CSF / Header / Body），
+    /// 本类只做数据与展开状态，不创建设计节点。
     /// </summary>
     public class ThinkGroup
     {
@@ -774,68 +813,29 @@ namespace AgentLoopBridge
         public ThinkGroup(Transform contentParent, string label = "内心思量")
         {
             _label = string.IsNullOrEmpty(label) ? "内心思量" : label;
-            var go = new GameObject("ThinkGroup");
-            Root = go;
-            var rt = go.AddComponent<RectTransform>();
-            go.AddComponent<CanvasRenderer>();
-            var img = go.AddComponent<Image>();
-            img.color = new Color(0f, 0f, 0f, 0.10f);
-            img.raycastTarget = true;
-            var btn = go.AddComponent<Button>();
-            btn.targetGraphic = img;
-
-            var vlg = go.AddComponent<VerticalLayoutGroup>();
-            vlg.padding = new RectOffset(8, 8, 4, 4);
-            vlg.spacing = 2f;
-            vlg.childControlWidth = true;
-            vlg.childControlHeight = true;
-            vlg.childForceExpandWidth = true;
-            vlg.childForceExpandHeight = false;
-            var csf = go.AddComponent<ContentSizeFitter>();
-            csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-
-            rt.SetParent(contentParent, false);
-            rt.anchorMin = Vector2.zero;
-            rt.anchorMax = Vector2.one;
-            rt.offsetMin = Vector2.zero;
-            rt.offsetMax = Vector2.zero;
-            rt.pivot = new Vector2(0.5f, 0.5f);
-
-            // Header
-            var headerGo = new GameObject("Header");
-            headerGo.AddComponent<CanvasRenderer>();
-            var headerRt = headerGo.AddComponent<RectTransform>();
-            headerRt.SetParent(Root.transform, false);
-            _headerText = headerGo.AddComponent<Text>();
-            _headerText.fontSize = 14;
-            _headerText.color = Color.black;
-            _headerText.font = ChatUiBuilder.ResolveSharedFont();
-            _headerText.fontStyle = FontStyle.Bold;
-            _headerText.alignment = TextAnchor.MiddleLeft;
-            _headerText.raycastTarget = false;
-            _headerText.horizontalOverflow = HorizontalWrapMode.Overflow;
-
-            // Body（默认收起）
-            var bodyGo = new GameObject("Body");
-            _bodyGo = bodyGo;
-            bodyGo.AddComponent<CanvasRenderer>();
-            var bodyRt = bodyGo.AddComponent<RectTransform>();
-            bodyRt.SetParent(Root.transform, false);
-            var bodyCsf = bodyGo.AddComponent<ContentSizeFitter>();
-            bodyCsf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            _bodyText = bodyGo.AddComponent<Text>();
-            _bodyText.fontSize = 14;
-            _bodyText.color = Color.black;
-            _bodyText.font = ChatUiBuilder.ResolveSharedFont();
-            _bodyText.fontStyle = FontStyle.Bold;
-            _bodyText.alignment = TextAnchor.UpperLeft;
-            _bodyText.raycastTarget = false;
-            _bodyText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            _bodyText.verticalOverflow = VerticalWrapMode.Overflow;
-            _bodyText.lineSpacing = BubbleTextCore.BubbleLineSpacing;   // 10-31：与气泡同款行距
-            bodyGo.SetActive(false);
-
-            ClickUtils.Attach(btn, Toggle);
+            Root = TemplateUtils.Instantiate(ChatTemplates.ThinkGroup, contentParent);
+            if (Root == null)
+            {
+                // 模板缺失（老 AB）：给一个空壳，调用方判空/写数据都不会炸；日志只记一次在 Bind。
+                Root = new GameObject("ThinkGroup");
+                var rt0 = Root.AddComponent<RectTransform>();
+                rt0.SetParent(contentParent, false);
+                UpdateHeader();
+                return;
+            }
+            Root.name = "ThinkGroup";
+            var headerT = Root.transform.Find("Header");
+            var headerGo = headerT != null ? headerT.gameObject : null;
+            _headerText = headerGo != null ? headerGo.GetComponent<Text>() : null;
+            if (headerGo != null && !headerGo.activeSelf) headerGo.SetActive(true);
+            var bodyT = Root.transform.Find("Body");
+            _bodyGo = bodyT != null ? bodyT.gameObject : null;
+            _bodyText = _bodyGo != null ? _bodyGo.GetComponent<Text>() : null;
+            // 行距兜底：模板里已是 1.35；这里与气泡/行动记录共用同一个常量，防止旧 AB 漂移
+            if (_bodyText != null) _bodyText.lineSpacing = BubbleTextCore.BubbleLineSpacing;
+            if (_bodyGo != null) _bodyGo.SetActive(false);
+            var btn = Root.GetComponent<Button>();
+            if (btn != null) ClickUtils.Attach(btn, Toggle);
             UpdateHeader();
         }
 
@@ -846,7 +846,7 @@ namespace AgentLoopBridge
             _buf.Append(token);
             _chars += token.Length;
             UpdateHeader();
-            if (_expanded) _bodyText.text = _buf.ToString();
+            if (_expanded && _bodyText != null) _bodyText.text = _buf.ToString();
         }
 
         /// <summary>整段写入（非流式 / 历史回放）</summary>
@@ -856,21 +856,21 @@ namespace AgentLoopBridge
             _buf.Append(text ?? "");
             _chars = _buf.Length;
             UpdateHeader();
-            if (_expanded) _bodyText.text = _buf.ToString();
+            if (_expanded && _bodyText != null) _bodyText.text = _buf.ToString();
         }
 
         /// <summary>流结束：定稿</summary>
         public void Finish()
         {
             UpdateHeader();
-            _bodyText.text = _buf.ToString();
+            if (_bodyText != null) _bodyText.text = _buf.ToString();
         }
 
         private void Toggle()
         {
             _expanded = !_expanded;
-            _bodyGo.SetActive(_expanded);
-            if (_expanded) _bodyText.text = _buf.ToString();
+            if (_bodyGo != null) _bodyGo.SetActive(_expanded);
+            if (_expanded && _bodyText != null) _bodyText.text = _buf.ToString();
             UpdateHeader();
             var h = FoldToggled;                   // 同结果行：展开后做「不够就滚够」
             if (h != null) h(Root);
@@ -886,6 +886,9 @@ namespace AgentLoopBridge
     /// <summary>
     /// 压缩纪要折叠行（10-31 用户需求）：默认收起只显示字数，点开看全文；右侧「修改」钮
     /// 在"压缩刚完成、还没开启新一轮对话"的窗口内可点（打开左侧编辑面板）。
+    ///
+    /// 外观来自预制件 `BG/Templates/SummaryGroup`（根 Image+VLG+CSF、HeadRow 里 Title 钮 + EditBtn、
+    /// Body 文本；根节点**不挂 Button**，只有 Title 挂）。本类只管数据、展开态与锁定态。
     ///
     /// 与 `ThinkGroup` 的三处刻意差异（改之前先读）：
     ///  ① **根节点不挂 Button**，只有左侧标题挂。uGUI 的点击会沿层级冒泡，子按钮点一下会
@@ -929,101 +932,38 @@ namespace AgentLoopBridge
             _editable = editable;
             _lockReason = lockReason ?? "";
 
-            var go = new GameObject("SummaryGroup");
-            Root = go;
-            var rt = go.AddComponent<RectTransform>();
-            go.AddComponent<CanvasRenderer>();
-            var img = go.AddComponent<Image>();
-            // 淡蓝底：与「内心思量」的灰底一眼区分（那块是模型想什么，这块是它记住了什么）
-            img.color = new Color(0.30f, 0.40f, 0.62f, 0.12f);
-            img.raycastTarget = true;
-
-            var vlg = go.AddComponent<VerticalLayoutGroup>();
-            vlg.padding = new RectOffset(8, 8, 4, 4);
-            vlg.spacing = 2f;
-            vlg.childControlWidth = true;
-            vlg.childControlHeight = true;
-            vlg.childForceExpandWidth = true;
-            vlg.childForceExpandHeight = false;
-            var csf = go.AddComponent<ContentSizeFitter>();
-            csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-
-            rt.SetParent(contentParent, false);
-            rt.anchorMin = Vector2.zero;
-            rt.anchorMax = Vector2.one;
-            rt.offsetMin = Vector2.zero;
-            rt.offsetMax = Vector2.zero;
-            rt.pivot = new Vector2(0.5f, 0.5f);
+            Root = TemplateUtils.Instantiate(ChatTemplates.SummaryGroup, contentParent);
+            if (Root == null)
+            {
+                Root = new GameObject("SummaryGroup");
+                var rt0 = Root.AddComponent<RectTransform>();
+                rt0.SetParent(contentParent, false);
+                UpdateHeader();
+                return;
+            }
+            Root.name = "SummaryGroup";
 
             // ---- 头行：左侧标题（可点展开）+ 右侧「修改」（独立按钮，点击不冒泡到展开）----
-            var head = new GameObject("HeadRow");
-            var headRt = head.AddComponent<RectTransform>();
-            head.AddComponent<CanvasRenderer>();
-            headRt.SetParent(go.transform, false);
-            var hlg = head.AddComponent<HorizontalLayoutGroup>();
-            hlg.spacing = 6f;
-            hlg.childControlWidth = true;
-            hlg.childControlHeight = true;
-            hlg.childForceExpandWidth = false;
-            hlg.childForceExpandHeight = false;
-            var headLe = head.AddComponent<LayoutElement>();
-            headLe.preferredHeight = 24f;
+            var toggleT = Root.transform.Find("HeadRow/Title");
+            var toggle = toggleT != null ? toggleT.gameObject : null;
+            _headerText = toggle != null
+                ? toggle.GetComponentInChildren<Text>(true) : null;
+            var tbtn = toggle != null ? toggle.GetComponent<Button>() : null;
+            if (tbtn != null) ClickUtils.Attach(tbtn, ToggleExpanded);
 
-            var toggle = new GameObject("Title");
-            var trt = toggle.AddComponent<RectTransform>();
-            toggle.AddComponent<CanvasRenderer>();
-            trt.SetParent(head.transform, false);
-            var timg = toggle.AddComponent<Image>();
-            // ★ α 不能写 0：α=0 会被 UGUI 当"不渲染"整块剔除，射线也进不来（点不动）。
-            //   与 `ToolPanel` 滚动区那颗 1/255 的底是同一个坑。
-            timg.color = new Color(0f, 0f, 0f, 0.002f);
-            timg.raycastTarget = true;
-            var tbtn = toggle.AddComponent<Button>();
-            tbtn.targetGraphic = timg;
-            var tle = toggle.AddComponent<LayoutElement>();
-            tle.flexibleWidth = 1f;
-            tle.preferredHeight = 24f;
-            _headerText = MakeText("Label", toggle.transform, "", 14, Color.black,
-                                   TextAnchor.MiddleLeft, FontStyle.Bold);
-            StretchFull(_headerText.rectTransform);
-            ClickUtils.Attach(tbtn, ToggleExpanded);
+            var editT = Root.transform.Find("HeadRow/EditBtn");
+            var edit = editT != null ? editT.gameObject : null;
+            _editBtn = edit != null ? edit.GetComponent<Button>() : null;
+            _editLabel = edit != null ? edit.GetComponentInChildren<Text>(true) : null;
+            if (_editBtn != null) ClickUtils.Attach(_editBtn, OnEditClicked);
 
-            var edit = new GameObject("EditBtn");
-            var ert = edit.AddComponent<RectTransform>();
-            edit.AddComponent<CanvasRenderer>();
-            ert.SetParent(head.transform, false);
-            var eimg = edit.AddComponent<Image>();
-            eimg.color = new Color(0.20f, 0.42f, 0.75f, 0.88f);
-            eimg.raycastTarget = true;
-            _editBtn = edit.AddComponent<Button>();
-            _editBtn.targetGraphic = eimg;
-            var ele = edit.AddComponent<LayoutElement>();
-            ele.preferredWidth = 56f;
-            ele.preferredHeight = 24f;
-            _editLabel = MakeText("Label", edit.transform, "修改", 12, Color.white,
-                                  TextAnchor.MiddleCenter, FontStyle.Bold);
-            StretchFull(_editLabel.rectTransform);
-            ClickUtils.Attach(_editBtn, OnEditClicked);
-
-            // ---- 正文（默认收起；CSF 让高度随文本长）----
-            var body = new GameObject("Body");
+            // ---- 正文（默认收起；预制件 Body 自带 CSF 让高度随文本长）----
+            var bodyT = Root.transform.Find("Body");
+            var body = bodyT != null ? bodyT.gameObject : null;
             _bodyGo = body;
-            var brt = body.AddComponent<RectTransform>();
-            body.AddComponent<CanvasRenderer>();
-            brt.SetParent(go.transform, false);
-            var bcsf = body.AddComponent<ContentSizeFitter>();
-            bcsf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            _bodyText = body.AddComponent<Text>();
-            _bodyText.fontSize = 14;
-            _bodyText.color = Color.black;
-            _bodyText.font = ChatUiBuilder.ResolveSharedFont();
-            _bodyText.fontStyle = FontStyle.Normal;
-            _bodyText.alignment = TextAnchor.UpperLeft;
-            _bodyText.raycastTarget = false;
-            _bodyText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            _bodyText.verticalOverflow = VerticalWrapMode.Overflow;
-            _bodyText.lineSpacing = BubbleTextCore.BubbleLineSpacing;   // 10-31：与气泡同款行距
-            body.SetActive(false);
+            _bodyText = body != null ? body.GetComponent<Text>() : null;
+            if (_bodyText != null) _bodyText.lineSpacing = BubbleTextCore.BubbleLineSpacing;
+            if (body != null) body.SetActive(false);
 
             ApplyLockVisual();
             UpdateHeader();
@@ -1087,21 +1027,6 @@ namespace AgentLoopBridge
             int n = _text != null ? _text.Length : 0;
             _headerText.text = (_expanded ? "▾ " : "▸ ") + "压缩纪要 · " + n + " 字"
                                + (_editable ? "" : " · 已锁定");
-        }
-
-        private static Text MakeText(string name, Transform parent, string text, int size,
-                                     Color color, TextAnchor align, FontStyle style)
-        {
-            return UiKit.MakeText(name, parent, text, size, color, align, style);
-        }
-
-        private static void StretchFull(RectTransform rt)
-        {
-            if (rt == null) return;
-            rt.anchorMin = Vector2.zero;
-            rt.anchorMax = Vector2.one;
-            rt.offsetMin = Vector2.zero;
-            rt.offsetMax = Vector2.zero;
         }
     }
 

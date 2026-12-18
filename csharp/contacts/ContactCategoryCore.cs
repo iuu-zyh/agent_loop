@@ -36,6 +36,33 @@ namespace AgentLoopBridge
         /// <summary>筛选条的两个派生项也是保留名（自建分类撞名会让两枚胶囊歧义）。</summary>
         public static readonly string[] ReservedExtra = { "全部", "好友" };
 
+        // Capacity comes from the authored menu's slot count, not from a C# layout constant.
+        public readonly struct MenuPage
+        {
+            public readonly int Number, Last, Start, End;
+
+            public MenuPage(int number, int last, int start, int end)
+            {
+                Number = number;
+                Last = last;
+                Start = start;
+                End = end;
+            }
+        }
+
+        public static int MenuPageContaining(int index, int capacity) =>
+            Math.Max(0, index) / Math.Max(1, capacity);
+
+        public static MenuPage GetMenuPage(int requested, int count, int capacity)
+        {
+            count = Math.Max(0, count);
+            capacity = Math.Max(1, capacity);
+            int last = count > 0 ? (count - 1) / capacity : 0;
+            int number = Math.Max(0, Math.Min(requested, last));
+            int start = number * capacity;
+            return new MenuPage(number, last, start, start + Math.Min(capacity, count - start));
+        }
+
         /// <summary>正式关系（中文标签）→ 内置分类；无对应返回 null。
         /// "情人"归"道侣"（游戏语义，见 `BuiltinNames` 注释）。</summary>
         public static string RelationCategory(string relCn)
@@ -62,6 +89,19 @@ namespace AgentLoopBridge
             if (c != null) outp.Add(c);
             if (intim < 0 && c != "仇人") outp.Add("仇人");
             return outp;
+        }
+
+        /// <summary>筛选新出现的活人：跟行副标题一样，负好感显示为仇敌，不再显示底下的正式关系。</summary>
+        public static bool MatchesDisplayedRelation(string category, string counterpart, int intimacy)
+        {
+            if (string.IsNullOrEmpty(category)) return false;
+            return category == (intimacy < 0 ? "仇人" : RelationCategory(counterpart));
+        }
+
+        /// <summary>显式名录成员照旧显示；实时派生只补尚未移出、也未被隐藏的关系。</summary>
+        public static bool ShowLiveMatch(string category, string counterpart, int intimacy, bool hidden, bool removed)
+        {
+            return !hidden && !removed && MatchesDisplayedRelation(category, counterpart, intimacy);
         }
 
         /// <summary>分类名校验（镜像 Python `_clean_category_name`）。

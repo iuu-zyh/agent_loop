@@ -371,7 +371,7 @@ namespace AgentLoopBridge
         }
 
         /// <summary>预制体 → ContactPanelRefs（只做引用组装；外观完全由预制体负责）。
-        /// 路径契约 = ContactUiBuilder 生成的节点树（与迁移前 CollectRefs 逐条一致）</summary>
+        /// 路径契约 = Unity 工程中的真实 UIContactAi.prefab。</summary>
         private static ContactPanelRefs CollectRefs(Transform root)
         {
             var r = new ContactPanelRefs();
@@ -384,6 +384,7 @@ namespace AgentLoopBridge
             r.TabFriendButton = FindGo(root, "BG/Tabs/TabFriendBtn");
             r.TabRecentButton = FindGo(root, "BG/Tabs/TabRecentBtn");
             r.TabGroupButton = FindGo(root, "BG/Tabs/TabGroupBtn");
+            r.TabTempButton = FindGo(root, "BG/Tabs/TabTempBtn");
 
             r.SearchIconButton = FindGo(root, "BG/SearchIconBtn");
             r.SearchOverlay = FindGo(root, "BG/SearchOverlay");
@@ -424,6 +425,7 @@ namespace AgentLoopBridge
         {
             var missing = new List<string>();
             if (r.TabGroupButton == null) missing.Add("BG/Tabs/TabGroupBtn");
+            if (r.TabTempButton == null) missing.Add("BG/Tabs/TabTempBtn");
             if (r.RowCheckBox == null) missing.Add("BG/ContactItem/CheckBox");
             if (r.RowCheck == null) missing.Add("BG/ContactItem/CheckBox/Check");
             if (r.NewGroupButton == null) missing.Add("BG/BottomBar/NewGroupBtn");

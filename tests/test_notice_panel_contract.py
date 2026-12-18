@@ -16,15 +16,67 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CS = ROOT / "csharp"
 UI = CS / "UI"
 
+#: AB 打包工程里的须知面板预制件（12-14 从运行期 BuildTemplate 迁来）。不在本机时相关用例跳过。
+AB_PROJECT = Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/Mod/modfQA/资源修改教程/ResBuildABProject")
+_NOTICE_PREFAB = AB_PROJECT / "Assets" / "Resources" / "UI" / "UINoticeAi.prefab"
+_GUID_IMAGE = "fe87c0e1cc204ed48ad3b37840f39efc"
+_GUID_BUTTON = "4e29b1a8efbd4b44bb3f3716e73f07ff"
+_GUID_VLG = "59f8146938fff824cb5fd77236b75775"
+_GUID_CSF = "3245ec927659c4140ac4f8d17403cc18"
+_GUID_SCROLLRECT = "1aa08ab6e0800fa44ae55d278d1423e3"
+_GUID_RECTMASK2D = "3312d7739989d2b4e91e6319e9a96d76"
+_GUID_GRAPHIC_RAYCASTER = "dc42784cf147c0c48a680349fa168899"
+_GUID_CANVAS_SCALER = "0cd44c1031e13a943bb63640046fad76"
+_GUID_NOTICE_BG = "3912e8598c144eceab61c9943cc74912"
+
 
 def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
+
+
+def _notice_pf():
+    """加载 UINoticeAi.prefab 的 Prefab 解析器（复用 prefab_patch_contact_groups 里那份）。"""
+    if not _NOTICE_PREFAB.is_file():
+        pytest.skip("AB 打包工程不在这台机器上")
+    dev = str(ROOT / "scripts" / "dev")
+    if dev not in sys.path:
+        sys.path.insert(0, dev)
+    import prefab_patch_contact_groups as M
+    return M.Prefab(_read(_NOTICE_PREFAB))
+
+
+def _go_at(pf, path: str):
+    """按绝对路径取节点（与 test_contact_ui_contract._go_at 同款）。"""
+    parts = [s for s in path.strip("/").split("/") if s]
+    go = pf.find_go(parts[0])
+    assert go, "找不到根节点 %s" % parts[0]
+    for seg in parts[1:]:
+        go = pf.child_go_named(go, seg)
+        assert go, "路径 %s 在 %s 处断了" % (path, seg)
+    return go
+
+
+def _comp(pf, go_fid, script_guid):
+    """取 GO 上挂着某脚本 guid 的组件 fileID（没有则 None）。"""
+    for r in re.findall(r"(?m)^  - component: \{fileID: (\d+)\}", pf.doc[go_fid]):
+        if re.search(r"m_Script: \{fileID: \d+, guid: %s" % script_guid, pf.doc[r]):
+            return r
+    return None
+
+
+def _nested_field(doc: str, key: str):
+    """读组件字段（2 空格缩进，如 ScrollRect 的 m_Content/m_Viewport），返回 fileID 字符串。"""
+    m = re.search(r"(?m)^  %s: \{fileID: (\d+)\}" % re.escape(key), doc)
+    return m.group(1) if m else None
 
 
 def _code_only(src: str) -> str:
@@ -172,12 +224,12 @@ def test_guide_covers_the_four_must_know_items():
     must = {
         "杀毒隔离区": "第一条：连不上先查安全中心的隔离记录（用户 10-23 点名要的）",
         "保护历史记录": "要写出具体路径，不能只说'杀毒软件'",
-        "还原": "必须给出「还原」这个动作",
-        "在设备上允许": "只还原不加白名单，下次还会被杀 —— 这步是关键",
-        "排除项": "建议把 ModAssets 加进排除项",
+        "检测名称": "提醒玩家留下具体检测名称，方便排查",
+        "原订阅来源": "文件缺失时从原订阅来源重新下载",
+        "请勿关闭防护": "排查时保留防护，不给整个模组目录添加排除项",
         "C": "第二条：通讯录快捷键",
         "测试连接": "第三条：填完 Key 必须点测试连接",
-        "思考": "第三条：建议用支持思考模式的模型 / 自动填 low",
+        "思考强度": "连接测试确认当前模型支持后显示选项",
     }
     for needle, why in must.items():
         assert needle in content, f"「使用须知」缺少「{needle}」—— {why}"
@@ -260,11 +312,11 @@ def test_chat_title_bar_has_notice_button():
 
 
 def test_config_title_bar_has_notice_button():
-    """设置窗标题栏那一枚：AB 版运行期克隆 + 代码版兜底，两条路都要有。"""
     ab = _read(UI / "AbConfigPanel.cs")
-    assert "NoticeButton.EnsureConfigButton(" in ab, "AB 设置窗没有造「须知」钮"
-    code = _read(UI / "ConfigUiBuilder.cs")
-    assert '"NoticeBtn"' in code, "代码版设置窗没有「须知」钮"
+    p = _read(UI / "ConfigPresenter.cs")
+    assert 'FindGo(root, "BG/Title/NoticeBtn")' in ab
+    assert "ClickUtils.Attach(GetButton(_refs?.NoticeButton)" in p
+    assert "EnsureConfigButton" not in _read(UI / "NoticeButton.cs")
 
 
 def test_notice_panel_is_registered_in_hotkey_gate():
@@ -338,9 +390,11 @@ def test_new_tags_use_open_time_snapshot_not_live_value():
     assert "_renderSeenSeq = snap.Seq;" in body and "_renderSeenVersion = snap.Version;" in body, \
         "快照没同时抓 Seq 与 Version（页脚两侧会不同步）"
 
-    build = _method_body(panel, "private static void BuildReleases(")
-    assert "_renderSeenSeq" in build, "公告页的「新」标记没有用快照"
-    assert "NoticeStore.Seen.Seq" not in build, "公告页还在用实时水位（会导致「新」标签闪没）"
+    build = _method_body(_read(UI / "NoticeCards.cs"), "internal static void BuildReleases(")
+    assert "seenSeq" in build, "公告页的「新」标记没有接收到水位快照"
+    assert "NoticeStore.Seen" not in build, "公告页还在直接读实时水位（会导致「新」标签闪没）"
+    assert "NoticeCards.Fill(r.Content, tab, _renderSeenSeq)" in _code_only(panel), \
+        "BuildTab 没把本次打开的快照传给卡片构建"
 
     foot = _method_body(panel, "private static void UpdateFooter(")
     assert "NoticeCore.FooterUnread(_renderSeenSeq," in foot, \
@@ -353,8 +407,8 @@ def test_new_tags_use_open_time_snapshot_not_live_value():
 
 def test_body_paragraphs_are_separated():
     """多段正文之间要空一行 —— 五条并列步骤挤成连续折行时读起来像一句话没说完。"""
-    panel = _read(UI / "NoticePanel.cs")
-    body = _method_body(panel, "private static Text MakeBodyText(")
+    cards = _read(UI / "NoticeCards.cs")
+    body = _method_body(cards, "private static Text MakeBodyText(")
     assert 's += "\\n\\n";' in body, "段落之间没有空行（步骤会挤成一坨）"
 
 
@@ -373,19 +427,22 @@ def test_panel_activates_before_building_content():
 
 
 def test_paper_sprite_bundle_name_matches_deployed_file():
-    """底图取的 bundle 名必须与部署目录里的文件名（去 .ab、小写）逐字一致。"""
-    import os
-    name = "panel_bg.png.png"
-    panel = _read(UI / "NoticePanel.cs")
-    assert f'"{name}"' in panel, "面板里取底图用的 bundle 名变了"
+    """底图（宣纸）引用必须落在预制件里，且打包进 notice bundle（12-14 起不再运行期 LoadFirstSprite）。"""
+    pf = _notice_pf()
+    win = _go_at(pf, "/UINoticeAi/Window")
+    image = _comp(pf, win, _GUID_IMAGE)
+    assert image, "Window 没有 Image 组件"
+    sprite = pf.field(image, "m_Sprite") or ""
+    assert _GUID_NOTICE_BG in sprite, (
+        "Window.Image 没引用 notice_bg 精灵（预制件底图丢了）")
     # 部署目录里真有这个 bundle（本机才有；换机器跳过）
     ab_dir = Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/ModExportData/"
                   "Mod_Jgmg5L/ModRes/AssetBundle")
     if not ab_dir.is_dir():
         print("· 跳过：本机没有游戏目录")
         return
-    found = [p for p in ab_dir.rglob("*.ab") if p.name == name + ".ab"]
-    assert found, f"部署目录里找不到 {name}.ab（底图会退纯色，面板仍可用但少了纸纹）"
+    found = [p for p in ab_dir.rglob("*.ab") if p.name == "uinoticeai.ab"]
+    assert found, "部署目录里找不到 uinoticeai.ab（须知面板会白屏）"
 
 
 def test_panel_goes_through_ui_manager_not_self_made_canvas():
@@ -418,39 +475,46 @@ def test_panel_goes_through_ui_manager_not_self_made_canvas():
 def test_dim_mask_lives_inside_the_instance_so_it_closes_with_it():
     """★ 关窗后黑蒙版不退（10-23 用户报的第 3 个 bug）★
 
-    旧版 Dim 与 Window 是**兄弟节点**，`Hide()` 只关 Window ⇒ 蒙版留在屏幕上。
-    现在整棵（含 Dim）是同一个 OpenUI 实例，关窗由管理器整份收走，结构上不可能再残留——
-    这条钉住"Dim 必须与 Window 同根"，防止有人把它挪到别处。
+    Dim 与 Window 必须同根（都在实例根下），关窗由管理器整份收走，结构上不可能再残留。
+    这条在预制件化之后仍然有效：检查 .prefab 里的父子关系，而不是检查已删除的 BuildTemplate。
     """
-    panel = _read(UI / "NoticePanel.cs")
-    templ = _method_body(panel, "private static GameObject BuildTemplate(")
-    # Dim 与 Window 都在模板根下（同一个 parent 参数 = root.transform）
-    assert 'MakeRect("Dim", root.transform)' in templ, "Dim 没挂在模板根下"
-    assert 'MakeRect("Window", root.transform)' in templ, "Window 没挂在模板根下"
+    pf = _notice_pf()
+    root = pf.find_go("UINoticeAi")
+    dim = _go_at(pf, "/UINoticeAi/Dim")
+    win = _go_at(pf, "/UINoticeAi/Window")
+    children = [pf.field(r, "m_GameObject") for r in pf.children(pf.rt_of_go(root))]
+    assert any(dim in c for c in children), "Dim 没挂在 UINoticeAi 根下"
+    assert any(win in c for c in children), "Window 没挂在 UINoticeAi 根下"
     # 两者都不许在关窗路径里被单独留下
+    panel = _read(UI / "NoticePanel.cs")
     assert "Dim.SetActive" not in _method_body(panel, "internal static void Hide("), \
         "Hide 里去动 Dim 说明它没跟着实例一起关（结构又退回旧样子了）"
 
 
 def test_template_has_no_canvas_and_keeps_children_off():
-    """模板是**运行时树**，不是 .ab 预制体：两条硬约束。
+    """预制件 UINoticeAi.prefab 的三条硬约束（12-14 真预制件）。
 
     ① 不许带 Canvas 三件套 —— UIMgr.CreateUI 会自己挂，自带会撞
        "Can't add component ... already added" → OpenUI 内部 NRE（真机实证）。
-       与 `ModAbRes.Inject(stripCanvas: true)` 是同一条约束。
-    ② 模板根必须**保持激活**、只关 Dim/Window ——
-       `new GameObject()` 建的是真场景对象，根关掉的话克隆出来也是关的，
+       （`ModAbRes.Inject(stripCanvas: true)` 也有同一条兜底。）
+    ② 根必须**保持激活**、只关 Dim/Window —— 根关掉的话克隆出来也是关的，
        而 Show 只点亮子节点 ⇒ activeInHierarchy 恒 false ⇒ 面板永远不显示。
+    ③ 所有节点 layer 必须是 5（UI）—— `new GameObject()` 时代 layer 不继承的老坑；
+       预制件里写死了，这里钉住防回归。
     """
-    panel = _read(UI / "NoticePanel.cs")
-    templ = _method_body(panel, "private static GameObject BuildTemplate(")
-    assert "AddComponent<Canvas>()" not in templ
-    assert "AddComponent<CanvasScaler>()" not in templ
-    assert "AddComponent<GraphicRaycaster>()" not in templ
-    assert "root.SetActive(false)" not in templ, \
-        "模板根不许关（克隆出来会是关的，面板永远不显示）"
-    assert "dim.gameObject.SetActive(false)" in templ and "win.gameObject.SetActive(false)" in templ, \
-        "模板里 Dim/Window 出厂必须是关的（否则模板本身在场景里显示出来）"
+    pf = _notice_pf()
+    text = _read(_NOTICE_PREFAB)
+    assert "Canvas:" not in text or not re.search(r"^Canvas:", text, re.M)
+    assert _GUID_GRAPHIC_RAYCASTER not in text, "预制件带 GraphicRaycaster（UIMgr 会自己挂）"
+    assert _GUID_CANVAS_SCALER not in text, "预制件带 CanvasScaler（UIMgr 会自己挂）"
+    root = pf.find_go("UINoticeAi")
+    assert pf.field(root, "m_IsActive") == "1", "预制件根不许关"
+    assert pf.field(_go_at(pf, "/UINoticeAi/Dim"), "m_IsActive") == "0", "Dim 出厂必须是关的"
+    assert pf.field(_go_at(pf, "/UINoticeAi/Window"), "m_IsActive") == "0", "Window 出厂必须是关的"
+    for fid in pf.order:
+        if pf.cls(fid) == "1":
+            assert pf.field(fid, "m_Layer") == "5", (
+                "%s 不在 UI 层(5)（UI 相机只渲染 UI 层，会整屏不可见且零报错）" % pf.go_name(fid))
 
 
 def test_escape_hides_one_frame_later_so_the_game_never_sees_an_empty_top():
@@ -584,24 +648,24 @@ def test_transparent_hit_areas_are_almost_transparent_not_zero():
 
     `alpha=0` 的 Graphic 会被 canvas 判为剔除（`CanvasRenderer.cull = true`），
     而 `GraphicRaycaster` **会跳过被剔除的图形** ⇒ 点击区"看不见、也点不到"。
-    症状是"点了完全没反应"，且日志一个字都没有（射线压根没打中）。
-
     正确写法：`new Color(0,0,0, 1f/255f)` —— 屏幕上肉眼不可见，但足以让 raycaster 认它。
-    本仓已有两处同样处理：`ToolPanel:342`（滚动命中区）、`BigPortrait.PickTint`（模态拦截层）。
+    预制件化之后这条检查落在 `UINoticeAi.prefab` 的四个透明点击区节点上。
     """
-    # 必须剥注释再查：本文件头上正大光明写着「绝不能是 Color.clear(α=0)」这句复盘，
-    # 不剥的话那条注释自己就会把测试判红（已经踩过一次）。
-    panel = _code_only(_read(UI / "NoticePanel.cs"))
-    body = _method_body(panel, "private static Text MakeTab(")
-    assert "Color.clear" not in body, \
-        "页签点击区用了 Color.clear（α=0 会被剔除，射线打不中 —— 已实机翻车一次）"
-    assert "1f / 255f" in body, "页签点击区不是 α=1/255（看不见但可点）"
-    close = _method_body(panel, "private static void BuildTitleBar(")
-    assert "Color.clear" not in close, "✕ 关闭钮的底也是 α=0（同一个坑）"
-    assert "1f / 255f" in close, "✕ 关闭钮的底不是 α=1/255"
-    # 看不见的按钮不要 hover 变色（否则凭空浮出灰块）
-    nb = _method_body(panel, "private static GameObject NewButton(")
-    assert "bg.a < 0.02f" in nb, "透明按钮的 Transition 判据太窄（1/255 会被当成有色底走 ColorTint）"
+    pf = _notice_pf()
+    for path in ("/UINoticeAi/Window/TabGuideHit", "/UINoticeAi/Window/TabUpdatesHit",
+                 "/UINoticeAi/Window/CloseBtn", "/UINoticeAi/Window/Scroll"):
+        go = _go_at(pf, path)
+        img = _comp(pf, go, _GUID_IMAGE)
+        assert img, "%s 没有 Image（点击区没有可命中的 Graphic）" % path
+        col = pf.field(img, "m_Color")
+        assert col and "a: 0.0039" in col, (
+            "%s 的底色不是 α=1/255（α=0 会被剔除，射线打不中 —— 已实机翻车一次）" % path)
+    # 这三个按钮的过渡必须是 None（m_Transition: 0），否则 hover 会凭空浮出灰块
+    for path in ("/UINoticeAi/Window/TabGuideHit", "/UINoticeAi/Window/TabUpdatesHit",
+                 "/UINoticeAi/Window/CloseBtn"):
+        btn = _comp(pf, _go_at(pf, path), _GUID_BUTTON)
+        assert btn and pf.field(btn, "m_Transition") == "0", (
+            "%s 的 Button 过渡不是 None（透明底 hover 会浮出灰块）" % path)
 
 
 def test_never_uses_transform_find_because_template_children_are_inactive():
@@ -632,40 +696,29 @@ def test_never_uses_transform_find_because_template_children_are_inactive():
         "ScrollRect 改走固定路径取（includeInactive 重载在 il2cpp 下行为不稳）"
 
 
-def test_every_node_gets_the_ui_layer_before_the_template_is_done():
-    """★ 整屏不可见且零报错的那类 bug ★ `new GameObject()` 的 layer 是 0(Default)。
+def test_notice_uses_ab_prefab_not_runtime_template():
+    """12-14：须知面板改为 AB 预制件（UINoticeAi），不再运行期 BuildTemplate/PutRuntimePrefab。
 
-    Unity 里 layer **不继承**：爸爸是 UI(5)、`new GameObject()` 建出来的儿子仍是 0。
-    游戏 UI 相机只渲染 UI 层 ⇒ 儿子全都不画，但 `activeSelf` 全是 true、日志一个字没有，
-    表现就是"按钮能点、屏幕全空"（比崩溃难查十倍）。
-
-    所以刷 layer 必须**在所有子节点建完之后**（建 Dim/Window 之前刷等于没刷）。
-    本仓三个 AB 面板没这个问题，因为它们的节点来自 .ab 预制体（layer 已在文件里）。
+    · 面板必须走 `ModAbRes.EnsureInjected(PrefabKey)`（读档会重建资源表）；
+    · 不许再出现 BuildTemplate / PutRuntimePrefab 的运行时树注入路径；
+    · 预制件必须登记在 `ModAbRes.UiPrefabs` 和 `ABBuildRunner`（否则不会出包）。
     """
     panel = _read(UI / "NoticePanel.cs")
-    templ = _method_body(panel, "private static GameObject BuildTemplate(")
-    assert "SetLayerRecursive(root, layer)" in templ, "模板没刷 UI 层"
-    i_layer = templ.index("SetLayerRecursive(root, layer)")
-    for child in ('MakeRect("Dim"', 'MakeRect("Window"', "BuildTitleBar(", "BuildScroll("):
-        i_child = templ.index(child)
-        assert i_child < i_layer, f"刷 layer 在 {child} 之前 —— 该节点会留在 Default 层（看不见）"
-
-
-def test_runtime_prefab_injection_is_the_non_ab_path():
-    """运行时树当预制体注入 `g.res.allRes`（不出图、不重打 .ab）。
-
-    `OpenUI` 的入参只能是**资源名**，所以树必须先进资源表。这条也钉住"双 key 写入"
-    （`ModAbRes.Inject` 同款：`UI/名` 与 `名` 各写一份，游戏两条路都可能查）。
-    """
+    code = _code_only(panel)
+    assert "ModAbRes.EnsureInjected(PrefabKey)" in code, \
+        "面板没走 EnsureInjected（读档/切场景后预制体条目会丢失，OpenUI 拿到 null）"
+    assert "BuildTemplate" not in code, "BuildTemplate 已删除（预制件是真源）"
+    assert "PutRuntimePrefab" not in code, "面板还在走运行期树注入"
     res = _read(Path(__file__).resolve().parents[1] / "csharp/app/ModAbRes.cs")
-    body = _method_body(res, "internal static bool PutRuntimePrefab(")
-    assert 'g.res.allRes["UI/" + key]' in body, "没写 UI/ 前缀那个 key"
-    assert 'g.res.allRes[key]' in body, "没写裸名那个 key"
-    panel = _read(UI / "NoticePanel.cs")
-    assert "ModAbRes.PutRuntimePrefab(PrefabKey" in panel, "面板没把模板注入资源表"
+    assert '"UINoticeAi"' in res, "UiPrefabs 里没登记 UINoticeAi（启动时不会被注入）"
+    runner = Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/Mod/modfQA/资源修改教程/"
+                  "ResBuildABProject/Assets/Scripts/ABBuild/Editor/ABBuildRunner.cs")
+    if not runner.is_file():
+        pytest.skip("AB 打包工程不在这台机器上")
+    src = runner.read_text(encoding="utf-8")
+    assert "UINoticeAi.prefab" in src, "ABBuildRunner 没登记 UINoticeAi.prefab"
+    assert "uinoticeai.ab" in src, "ABBuildRunner 没有 uinoticeai bundle"
 
-
-# ---------------------------------------------------------------- 4. 视觉约束
 
 def test_paper_theme_is_used_and_pinned():
     """宣纸配色必须来自 Theme（值钉在位），面板不许自己抄一份。"""
@@ -674,9 +727,10 @@ def test_paper_theme_is_used_and_pinned():
                  "PaperInkDim", "PaperAccent", "PaperKeycapBg"):
         assert name in theme, f"Theme 缺少 {name}"
     panel = _read(UI / "NoticePanel.cs")
-    assert "Theme.PaperAccent" in panel and "Theme.PaperInk" in panel
-    # 面板里不许出现裸 Color(0.2x, 0.2x, 0x) 这类自造墨色（除全透明/白/黑蒙版）
-    for m in re.finditer(r"new Color\(([^)]+)\)", panel):
+    cards = _read(UI / "NoticeCards.cs")
+    assert ("Theme.PaperAccent" in panel + cards) and ("Theme.PaperInk" in panel + cards)
+    # 面板/卡片里不许出现裸 Color(0.2x, 0.2x, 0x) 这类自造墨色（除全透明/白/黑蒙版）
+    for m in re.finditer(r"new Color\(([^)]+)\)", panel + cards):
         vals = [v.strip() for v in m.group(1).split(",")]
         if len(vals) < 3:
             continue
@@ -696,11 +750,24 @@ def test_panel_does_not_add_monobehaviour():
 
 
 def test_panel_has_scroll_hit_target():
-    """滚动区必须自带可命中的 Graphic（否则滚轮/拖动一点都进不来 —— 踩过三次）。"""
-    panel = _read(UI / "NoticePanel.cs")
-    body = _method_body(panel, "private static void BuildScroll(")
-    assert "raycastTarget = true" in body, "滚动区没有可命中的 Graphic"
-    assert "RectMask2D" in body, "滚动区没有裁剪（长文会溢出到页脚上）"
+    """滚动区必须自带可命中的 Graphic（否则滚轮/拖动一点都进不来 —— 踩过三次）。
+
+    12-14 预制件化后检查 `UINoticeAi.prefab`：Scroll 有 Image(raycastTarget=1, α=1/255)，
+    Viewport 有 RectMask2D，ScrollRect 的 viewport/content 引用指向真实节点。
+    """
+    pf = _notice_pf()
+    scroll = _go_at(pf, "/UINoticeAi/Window/Scroll")
+    img = _comp(pf, scroll, _GUID_IMAGE)
+    assert img, "Scroll 没有 Image（滚动区没有可命中的 Graphic）"
+    assert pf.field(img, "m_RaycastTarget") == "1", "Scroll 的 Image 没开 raycastTarget"
+    scrollrect = _comp(pf, scroll, _GUID_SCROLLRECT)
+    assert scrollrect, "Scroll 没有 ScrollRect"
+    content_ref = _nested_field(pf.doc[scrollrect], "m_Content")
+    viewport_ref = _nested_field(pf.doc[scrollrect], "m_Viewport")
+    assert content_ref and content_ref in pf.doc, "ScrollRect.content 引用为空/不存在的 fileID"
+    assert viewport_ref and viewport_ref in pf.doc, "ScrollRect.viewport 引用为空/不存在的 fileID"
+    viewport = _go_at(pf, "/UINoticeAi/Window/Scroll/Viewport")
+    assert _comp(pf, viewport, _GUID_RECTMASK2D), "Viewport 没有 RectMask2D（长文会溢出到页脚上）"
 
 
 def test_release_item_number_and_text_have_visual_hierarchy():
@@ -709,7 +776,7 @@ def test_release_item_number_and_text_have_visual_hierarchy():
     10-23 改版去掉了每条的独立小标题（工坊就是"编号 + 一句话"），层次感只能靠
     序号/正文的墨色差来拉开：同色时一整块文字看着像一段连续段落，数不出有几条。
     """
-    panel = _read(UI / "NoticePanel.cs")
+    panel = _read(UI / "NoticeCards.cs")
     body = _method_body(panel, "private static void MakeItemCard(")
     assert "body.color = Theme.PaperInk;" in body, "公告正文没有用墨色（它本身就是「改了什么」）"
     assert re.search(r'MakeText\("Index",[^;]*Theme\.PaperInkDim', body, re.S), \

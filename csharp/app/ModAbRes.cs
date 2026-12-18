@@ -10,7 +10,7 @@
 ///    工坊/本地两种安装形态都成立）；
 ///  - g.res.allRes 是 Dictionary&lt;string, UnityEngine.Object&gt;（key→已加载对象直查表）。
 ///
-/// 策略：直载全部 bundle → 把三个 UI 预制体以官方 key（"UI/UIChatAi" 等）注入
+/// 策略：直载全部 bundle → 把四个 UI 预制体以官方 key（"UI/UIChatAi" 等）注入
 /// g.res.allRes → 面板层既有代码（AbContactPanel 的 g.res.Load、AbChatPanel/AbConfigPanel
 /// 的 g.ui.OpenUI）零改动直接命中。工坊场景若官方索引已就绪，本注入等价为幂等覆盖
 /// （key 归本 mod 独占，无碰撞）；依赖 bundle 已全部就位，实例化引用可解析。
@@ -26,7 +26,7 @@ namespace AgentLoopBridge
     internal static class ModAbRes
     {
         private const string ModId = "Jgmg5L";   // 六位随机模组 ID（MOD_Jgmg5L.dll 同源）
-        private static readonly string[] UiPrefabs = { "UIChatAi", "UIConfigAi", "UIContactAi" };
+        private static readonly string[] UiPrefabs = { "UIChatAi", "UIConfigAi", "UIContactAi", "UINoticeAi" };
 
         private static readonly Dictionary<string, AssetBundle> _bundles =
             new Dictionary<string, AssetBundle>();
@@ -46,7 +46,7 @@ namespace AgentLoopBridge
                 int ok = 0;
                 for (int i = 0; i < UiPrefabs.Length; i++)
                 {
-                    // 三件全部走 g.ui.OpenUI（迁移：对话/配置/聊天/通讯录统一交游戏 UI 管理器）：
+                    // 四件全部走 g.ui.OpenUI（对话/配置/通讯录/须知统一交游戏 UI 管理器）：
                     // 游戏 UIMgr.CreateUI 会给实例 AddComponent<Canvas>()，预制体自带的独立 Canvas 会撞
                     // "Can't add component ... already added" → OpenUI 内部 NRE（真机实证）——
                     // 注入前剥掉自带 Canvas/射线/缩放，层级与射线交给游戏体系。
@@ -125,7 +125,7 @@ namespace AgentLoopBridge
         /// stripCanvas：剥掉预制体根的自带 Canvas/GraphicRaycaster/CanvasScaler——游戏
         /// UIMgr.CreateUI 会自己给实例挂 Canvas，预制体自带会撞 "already added" → NRE
         /// （真机实证 16:3x）；DestroyImmediate 直接改 bundle 内存资产，同 key 后续取用即已剥离。
-        /// 三件面板均走 OpenUI，恒开启（配置/通讯录迁移后无独立 Canvas 架构）。</summary>
+        /// 四件面板均走 OpenUI，恒开启（配置/通讯录/须知迁移后无独立 Canvas 架构）。</summary>
         /// <summary>从缓存取 bundle；查不到、或对象已被游戏销毁（Unity 的 fake-null）都返回 false。</summary>
         private static bool TryGetBundle(string uiName, out AssetBundle ab)
         {
@@ -232,103 +232,5 @@ namespace AgentLoopBridge
             }
         }
 
-        /// <summary>
-        /// 把**运行时搭出来的节点树**当作 UI 预制体注入 `g.res.allRes`（10-23 须知面板用）。
-        ///
-        /// ## 为什么需要这条「非 AB」的注入路
-        ///
-        /// 须知面板整棵树是代码搭的（不出图、不重打 `.ab`），但它必须走 `g.ui.OpenUI` ——
-        /// **只有登记进游戏 UI 管理器，游戏才会把"有界面开着"当真**，从而：
-        ///   · 屏蔽世界输入（鼠标滚轮不再缩放地图、角色不再走动）；
-        ///   · ESC 先落到我们这一层。
-        /// 这正是用户 10-23 报的三个 bug 的根：自建 Canvas 的画布游戏根本不认识，
-        /// 所以面板开着时背后的一切照常响应。
-        ///
-        /// ## 为什么不用 `Instantiate(prefab)` 直接塞进场景
-        ///
-        /// 那是 09-10 世界输入被门控事故的老路：绕过 UIMgr 的登记表 ⇒ 关窗时摘不掉登记 ⇒
-        /// 世界输入永久门控。`OpenUI` 的入参只能是**资源名**，所以这里把树本身当资源塞进表里。
-        ///
-        /// ⚠ 传进来的 `template` 必须**没有** Canvas/GraphicRaycaster/CanvasScaler ——
-        /// 那三件套由 `UIMgr.CreateUI` 自己挂（已有 Canvas 会撞 "already added" → OpenUI 内部 NRE，
-        /// 真机实证）。与 AB 预制体 `stripCanvas: true` 是同一条约束。
-        ///
-        /// 幂等：同 key 重复写是安全的（后写覆盖），调用方每次 OpenUI 前调一次即可。
-        /// </summary>
-        internal static bool PutRuntimePrefab(string key, GameObject template)
-        {
-            if (string.IsNullOrEmpty(key) || template == null) return false;
-            try
-            {
-                g.res.allRes["UI/" + key] = template;
-                g.res.allRes[key] = template;
-                return true;
-            }
-            catch (Exception e)
-            {
-                ModMain.P("[ModAbRes] PutRuntimePrefab " + key + ": " + e.Message);
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// 从某个 art bundle 里取**第一张 Sprite**（10-23 须知面板要那张宣纸底图用）。
-        ///
-        /// 为什么走这条路而不是"克隆 UIConfigAi 的 BG 节点"：克隆会连它整棵子树一起搬
-        /// （标题、页签、十几个输入框），要么逐个 Destroy 要么被它们压住 —— 全是隐患。
-        /// 这里只要一张图，取它的引用贴到自己的 Image 上，最省事也最不容易连累别人。
-        ///
-        /// 参数 `bundleName` = **bundle 文件名去掉 .ab 后的小写**（= `LoadBundlesFromDisk`
-        /// 写进 `_bundles` 的键）。art 那边的文件名带中文/大写/多余后缀，一律小写化后传入。
-        ///
-        /// 失败返回 null 且**只打一行日志**（调用方按"没有图"降级纯色，绝不因此不可用）。
-        /// 缓存失效（游戏卸载过 AB）时与 `Inject` 同款：就地重载一次再试。
-        /// </summary>
-        internal static Sprite LoadFirstSprite(string bundleName)
-        {
-            if (string.IsNullOrEmpty(bundleName)) return null;
-            try
-            {
-                string key = bundleName.ToLowerInvariant();
-                if (!TryGetBundle(key, out var ab))
-                {
-                    int n = LoadBundlesFromDisk();
-                    ModMain.P("[ModAbRes] 取图前 bundle 缓存已失效，重新直载 " + n + " 个后重试 " + key);
-                    if (!TryGetBundle(key, out ab)) return null;
-                }
-                // 先按"已知是 Sprite"逐个名字试；都取不到再退一次 LoadAllAssets
-                //（同一 bundle 里可能把图打进 Texture2D + 子 Sprite 两层，名字也不一定是 .png 结尾）。
-                var names = ab.GetAllAssetNames();
-                for (int i = 0; i < names.Length; i++)
-                {
-                    try
-                    {
-                        var sp = ab.LoadAsset<Sprite>(names[i]);
-                        if (sp != null) return sp;
-                    }
-                    catch { }   // 该资产不是 Sprite → 试下一个
-                }
-                try
-                {
-                    var objs = ab.LoadAllAssets();
-                    if (objs != null)
-                    {
-                        for (int j = 0; j < objs.Length; j++)
-                        {
-                            var sp = objs[j] as Sprite;
-                            if (sp != null) return sp;
-                        }
-                    }
-                }
-                catch { }
-                ModMain.P("[ModAbRes] " + key + " 里没有 Sprite（资产名：" + string.Join(", ", names) + "）");
-                return null;
-            }
-            catch (Exception e)
-            {
-                ModMain.P("[ModAbRes] LoadFirstSprite " + bundleName + ": " + e.Message);
-                return null;
-            }
-        }
     }
 }

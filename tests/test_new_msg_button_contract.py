@@ -8,7 +8,7 @@
 3. 点击复用 `HoldScrollAtBottom`——钉底+保持帧那套时序坑只许有一份实现；
 4. 显隐/文案每帧一次刷在 LateUpdate 的**所有早退分支之前**（折叠校正/保持期
    的 return 不许把角标状态冻住）；
-5. Builder 不挂回调（本仓分工：视觉在 builder、行为在窗口），默认隐藏。
+5. 视觉在预制件 `BG/Scroll/NewMsgBtn`（出厂隐藏），窗口绑定节点+挂回调（12-15 迁入）。
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CS = ROOT / "csharp" / "UI"
+AB_PROJECT = Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/Mod/modfQA/资源修改教程/ResBuildABProject")
 
 
 def _read(name: str) -> str:
@@ -80,8 +81,37 @@ def test_label_wording_tiers():
 
 
 def test_builder_factory_shape():
+    """浮动钮的视觉在预制件 `BG/Scroll/NewMsgBtn`：出厂隐藏、挂 Label、不挂业务回调。
+
+    12-15 起节点由 `prefab_patch_chat_components.py` 补入 `UIChatAi.prefab`，
+    `ChatUiBuilder.MakeNewMsgButton` 已删除（不再运行期新建）。
+    """
     b = _read("ChatUiBuilder.cs")
-    body = _method_body(b, "public static GameObject MakeNewMsgButton(Transform parent, out Text label)")
-    assert 'MakeImage("NewMsgBtn"' in body
-    assert "SetActive(false)" in body, "出厂隐藏：显隐权在窗口状态机"
-    assert "ClickUtils" not in body and "onClick" not in body, "Builder 不挂回调（分工：行为在窗口）"
+    assert "MakeNewMsgButton" not in b, "运行期新建浮动钮的工厂应已删除（视觉归预制件）"
+    win = _read("ChatWindow.cs")
+    assert "_r.NewMsgButton" in win, "ChatWindow 没绑定预制件 NewMsgBtn"
+    assert "_r.NewMsgButtonLabel" in win, "ChatWindow 没绑定预制件 NewMsgBtn/Label"
+    assert "MakeNewMsgButton" not in win, "ChatWindow 还在运行期新建浮动钮"
+    # 窗口侧挂回调（视觉在预制件、行为在窗口）
+    init = _method_body(win, "public void Init(ChatWindowRefs refs)")
+    assert "ClickUtils.Attach(nb, () => ScrollToNewest())" in init, \
+        "窗口没有给浮动钮挂点击（分工：行为在窗口）"
+
+    prefab = AB_PROJECT / "Assets" / "Resources" / "UI" / "UIChatAi.prefab"
+    if prefab.is_file():
+        import sys
+        dev = str(ROOT / "scripts" / "dev")
+        if dev not in sys.path:
+            sys.path.insert(0, dev)
+        import prefab_patch_contact_groups as M
+        pf = M.Prefab(prefab.read_text(encoding="utf-8"))
+        bg = pf.find_go("BG")
+        scroll = pf.child_go_named(bg, "Scroll")
+        btn = pf.child_go_named(scroll, "NewMsgBtn") if scroll else None
+        assert btn, "预制件缺 BG/Scroll/NewMsgBtn"
+        assert pf.field(btn, "m_IsActive") == "0", "出厂隐藏：显隐权在窗口状态机"
+        lbl = pf.child_go_named(btn, "Label")
+        assert lbl, "新消息钮缺 Label 子节点"
+        t = M.find_text_comp(pf, lbl)
+        assert t, "Label 不是 Text"
+        assert pf.field(t, "m_Text") == M.yaml_str("↓ 新消息")

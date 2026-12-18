@@ -110,6 +110,25 @@ namespace AgentLoopBridge
         private static bool _categoriesLoaded;
         /// <summary>Python 明确说过"未定档"（见 `WorldUnknown` 注释）。</summary>
         private static bool _worldUnknown;
+        internal static uint WorldRevision { get; private set; }
+        internal static uint ViewRevision { get; private set; }
+
+        private static bool SameMap<T>(Dictionary<string, T> a, Dictionary<string, T> b,
+                                       Func<T, T, bool> equals = null)
+        {
+            if (a.Count != b.Count) return false;
+            foreach (var kv in a)
+                if (!b.TryGetValue(kv.Key, out T v) ||
+                    !(equals != null ? equals(kv.Value, v) : EqualityComparer<T>.Default.Equals(kv.Value, v)))
+                    return false;
+            return true;
+        }
+
+        private static void ReplaceMap<T>(Dictionary<string, T> target, Dictionary<string, T> source)
+        {
+            target.Clear();
+            foreach (var kv in source) target.Add(kv.Key, kv.Value);
+        }
 
         /// <summary>换存档（`ModMain.OnIntoWorldEvent`）：**整表作废**，因为这份镜像里的名字
         /// 全部属于**刚离开的那个世界**。
@@ -128,6 +147,7 @@ namespace AgentLoopBridge
         /// </summary>
         public static void ResetForWorld()
         {
+            unchecked { WorldRevision++; }
             _manualNames.Clear();
             _manualUnitIds.Clear();
             _sessionsLast.Clear();
@@ -148,7 +168,11 @@ namespace AgentLoopBridge
 
         /// <summary>数据变更通知（视图层订阅：面板开着时重渲行；未开则忽略）。</summary>
         public static event Action Changed;
-        private static void Fire() { try { Changed?.Invoke(); } catch { } }
+        private static void Fire()
+        {
+            unchecked { ViewRevision++; }
+            try { Changed?.Invoke(); } catch { }
+        }
 
         /// <summary>手动好友镜像是否已从 Python 拉到过（避免"未拉取"与"空列表"混淆）。
         ///
@@ -192,17 +216,22 @@ namespace AgentLoopBridge
         ///   永远没有 unitID"，静默退化成按名猜，不报错。（Value 为空串 = 该好友没有精确身份。）</summary>
         public static void SetManualNames(IEnumerable<KeyValuePair<string, string>> items)
         {
-            _manualNames.Clear();
-            _manualUnitIds.Clear();
+            var names = new HashSet<string>();
+            var ids = new Dictionary<string, string>();
             if (items != null)
             {
                 foreach (var kv in items)
                 {
                     if (string.IsNullOrEmpty(kv.Key)) continue;
-                    _manualNames.Add(kv.Key);
-                    if (!string.IsNullOrEmpty(kv.Value)) _manualUnitIds[kv.Key] = kv.Value;
+                    names.Add(kv.Key);
+                    if (!string.IsNullOrEmpty(kv.Value)) ids[kv.Key] = kv.Value;
                 }
             }
+            if (_manualLoaded && !_worldUnknown && _manualNames.SetEquals(names) && SameMap(_manualUnitIds, ids))
+                return;
+            _manualNames.Clear();
+            _manualNames.UnionWith(names);
+            ReplaceMap(_manualUnitIds, ids);
             _manualLoaded = true;
             _worldUnknown = false;      // 定档后的有效回包（哪怕是空表）⇒ 镜像可信
             Fire();
@@ -264,12 +293,15 @@ namespace AgentLoopBridge
         /// <summary>RPC 回包：整体替换隐藏名单（`list_hidden`）。</summary>
         public static void SetHiddenNames(IEnumerable<string> names)
         {
-            _hiddenNames.Clear();
+            var next = new HashSet<string>();
             if (names != null)
             {
                 foreach (var n in names)
-                    if (!string.IsNullOrEmpty(n)) _hiddenNames.Add(n);
+                    if (!string.IsNullOrEmpty(n)) next.Add(n);
             }
+            if (_hiddenNames.SetEquals(next)) return;
+            _hiddenNames.Clear();
+            _hiddenNames.UnionWith(next);
             Fire();     // 面板开着时立刻重渲（隐藏/取消隐藏即时可见）
         }
 
@@ -320,15 +352,18 @@ namespace AgentLoopBridge
         /// <summary>RPC 回包（`list_known_contacts`）：整体替换快照镜像。</summary>
         public static void SetKnown(IEnumerable<KnownContact> items)
         {
-            _known.Clear();
+            var next = new Dictionary<string, KnownContact>();
             if (items != null)
             {
                 foreach (var it in items)
                 {
                     if (it == null || string.IsNullOrEmpty(it.Name)) continue;
-                    _known[it.Name] = it;
+                    next[it.Name] = it;
                 }
             }
+            if (_knownLoaded && SameMap(_known, next,
+                (a, c) => a.UnitId == c.UnitId && a.Relation == c.Relation)) return;
+            ReplaceMap(_known, next);
             _knownLoaded = true;
             Fire();
         }
@@ -353,20 +388,20 @@ namespace AgentLoopBridge
         public static void SetSessionIndex(IEnumerable<KeyValuePair<string, long>> mtimes,
                                            IEnumerable<KeyValuePair<string, long>> lasts)
         {
-            _sessionsLast.Clear();
-            _serverLast.Clear();
+            var sessions = new Dictionary<string, long>();
+            var server = new Dictionary<string, long>();
             if (mtimes != null)
             {
                 foreach (var kv in mtimes)
                 {
-                    if (!string.IsNullOrEmpty(kv.Key) && kv.Value > 0) _sessionsLast[kv.Key] = kv.Value;
+                    if (!string.IsNullOrEmpty(kv.Key) && kv.Value > 0) sessions[kv.Key] = kv.Value;
                 }
             }
             if (lasts != null)
             {
                 foreach (var kv in lasts)
                 {
-                    if (!string.IsNullOrEmpty(kv.Key) && kv.Value > 0) _serverLast[kv.Key] = kv.Value;
+                    if (!string.IsNullOrEmpty(kv.Key) && kv.Value > 0) server[kv.Key] = kv.Value;
                 }
             }
             // 「说过话」的名字来源 = 账本文件键 ∪ 持久化互动时刻。
@@ -376,6 +411,9 @@ namespace AgentLoopBridge
             // 还混着**本地即时**那一份（`MarkLocal` 记的、他说过话但还没存档/还没落盘的人）。
             // 清掉就会让"刚跟我说完话的人"在下次拉索引时从「临时」页消失 —— 正是本次要修的
             // 那个形态。换档由 `ResetForWorld` 单独整表清，那里才是唯一的清空点。
+            if (_heardLoaded && SameMap(_sessionsLast, sessions) && SameMap(_serverLast, server)) return;
+            ReplaceMap(_sessionsLast, sessions);
+            ReplaceMap(_serverLast, server);
             foreach (var k in _sessionsLast.Keys) _heard.Add(k);
             foreach (var k in _serverLast.Keys) _heard.Add(k);
             _heardLoaded = true;
@@ -545,19 +583,39 @@ namespace AgentLoopBridge
         /// <summary>RPC 回包（`list_categories`）：整体替换名录镜像。</summary>
         public static void SetCategories(IEnumerable<CategoryRec> items)
         {
-            _categories.Clear();
-            _catIndex.Clear();
+            var next = new List<CategoryRec>();
+            var index = new Dictionary<string, CategoryRec>();
             if (items != null)
             {
                 foreach (var r in items)
                 {
-                    if (r == null || string.IsNullOrEmpty(r.Name) || _catIndex.ContainsKey(r.Name)) continue;
-                    _categories.Add(r);
-                    _catIndex[r.Name] = r;
+                    if (r == null || string.IsNullOrEmpty(r.Name) || index.ContainsKey(r.Name)) continue;
+                    next.Add(r);
+                    index[r.Name] = r;
                 }
             }
+            if (_categoriesLoaded && SameCategories(next)) return;
+            _categories.Clear();
+            _categories.AddRange(next);
+            ReplaceMap(_catIndex, index);
             _categoriesLoaded = true;
             Fire();
+        }
+
+        private static bool SameCategories(List<CategoryRec> next)
+        {
+            if (next.Count != _categories.Count) return false;
+            for (int i = 0; i < next.Count; i++)
+            {
+                var a = _categories[i];
+                var b = next[i];
+                if (a.Name != b.Name || a.Builtin != b.Builtin || a.MemberOrder.Count != b.MemberOrder.Count ||
+                    !SameMap(a.MemberUnitIds, b.MemberUnitIds) || !a.Removed.SetEquals(b.Removed))
+                    return false;
+                for (int j = 0; j < a.MemberOrder.Count; j++)
+                    if (a.MemberOrder[j] != b.MemberOrder[j]) return false;
+            }
+            return true;
         }
 
         /// <summary>乐观新建（Python 建成功后由 `SetCategories` 校准；失败会被重拉抹掉）。</summary>
@@ -605,8 +663,16 @@ namespace AgentLoopBridge
         /// <summary>乐观删人（写墓碑 —— 它是导入侧边栏的判据，不是可省的记账）。</summary>
         public static bool LocalRemoveMember(string cat, string npc)
         {
+            if (string.IsNullOrEmpty(npc)) return false;
             var r = Cat(cat);
-            if (r == null || string.IsNullOrEmpty(npc)) return false;
+            if (r == null)
+            {
+                // 实时关系不必等待分类镜像才显示，也可以先在本轮留墓碑。
+                if (Array.IndexOf(ContactCategoryCore.BuiltinNames, cat) < 0) return false;
+                r = new CategoryRec { Name = cat, Builtin = true };
+                _categories.Add(r);
+                _catIndex[cat] = r;
+            }
             bool changed = false;
             if (r.MemberUnitIds.Remove(npc))
             {

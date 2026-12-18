@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PRESENTER = ROOT / "csharp" / "UI" / "ConfigPresenter.cs"
 REFS = ROOT / "csharp" / "UI" / "ConfigPanelRefs.cs"
 AB_PANEL = ROOT / "csharp" / "UI" / "AbConfigPanel.cs"
-BUILDER = ROOT / "csharp" / "UI" / "ConfigUiBuilder.cs"
+# 12-14：ConfigUiBuilder 的代码版 Build() 已删除，故不再有 BUILDER 常量。
 TWO_STEP = ROOT / "csharp" / "UI" / "TwoStepConfirm.cs"
 PATCH_SCRIPT = ROOT / "scripts" / "dev" / "prefab_patch_prompt_reset.py"
 PREFAB = Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/Mod/modFQA/"
@@ -170,43 +170,44 @@ def test_tooltip_registered_after_list_rebuild_clear():
 # ----------------------------------------------------------------------
 
 def test_node_path_contract_matches_everywhere():
+    """节点路径三处对齐：Refs 字段 / AB 侧的查找路径 / 预制件补丁脚本的目标名。
+
+    ★ 12-14：原断言还有一条"代码版构建器 `ConfigUiBuilder` 里要有 `\"ResetPromptBtn\"`"。
+    代码版 UI 链已整体删除（用户要求"只保留 AB 预制件版，不要兜底"），该断言移除。
+    """
     refs_src = _strip_comments(_read(REFS))
     ab_src = _strip_comments(_read(AB_PANEL))
-    builder_src = _strip_comments(_read(BUILDER))
     patch_src = _read(PATCH_SCRIPT)
     assert "public GameObject ResetPromptButton;" in refs_src
     assert '"BG/PagePrompt/ResetPromptBtn"' in ab_src
-    assert '"ResetPromptBtn"' in builder_src
     assert 'TARGET_GO = "ResetPromptBtn"' in patch_src
 
 
 def test_column_layout_matches_prefab_patch_script():
-    """列宽四份定义一致：预制件补丁 / 代码构建器 / 文案常量。"""
-    builder = _strip_comments(_read(BUILDER))
+    """列宽定义一致：预制件补丁脚本 + （原）代码构建器。
+
+    ★ 12-14：代码构建器已删除，故只校验补丁脚本里的锚点常量 ——
+    那是预制件列布局的唯一真相。
+    """
     patch = _read(PATCH_SCRIPT)
-    # 关键点：右半的三分之一 = 全宽的 1/6（写成 1/3 会把删除键推到面板外）
-    assert "const float ThirdOfRight = 1f / 6f;" in builder
     for token in ('ANCHOR_NEW_MAX_X = "{x: 0.6666667, y: 0}"',
                   'ANCHOR_RESET_MIN_X = "{x: 0.6666667, y: 0}"',
                   'ANCHOR_RESET_MAX_X = "{x: 0.8333333, y: 0}"',
                   'ANCHOR_DELETE_MIN_X = "{x: 0.8333333, y: 0}"',
                   'ANCHOR_SAVE_MAX_X = "{x: 0.5, y: 0}"'):
         assert token in patch, "补丁脚本缺常量：" + token
-    assert "0.5f + ThirdOfRight" in builder and "0.5f + 2f * ThirdOfRight" in builder
-    # 保存键独占左半（它的文案长），删除键顶到最右
-    assert "spRt.anchorMax = new Vector2(0.5f, 0f);" in builder
-    assert "dbRt.anchorMax = new Vector2(1f, 0f);" in builder
 
 
 def test_button_text_and_color_match():
-    builder = _strip_comments(_read(BUILDER))
+    """按钮文案/颜色在 AB 侧 presenter 与预制件补丁脚本之间一致。
+
+    ★ 12-14：代码构建器已删除，故不再校验 `ConfigUiBuilder` 里的同名字面量与颜色。
+    """
     presenter = _strip_comments(_read(PRESENTER))
     patch = _read(PATCH_SCRIPT)
-    assert "重置为默认" in builder, "代码构建器要给出同样的按钮文案"
     assert "重置为默认" in presenter
     assert 'TARGET_TEXT = "重置为默认"' in patch
     assert 'TARGET_COLOR = "{r: 0.55, g: 0.33, b: 0.05, a: 1}"' in patch
-    assert "new Color(0.55f, 0.33f, 0.05f, 1f)" in builder, "暗琥珀：与保存的墨黑、删除的警示红区分开"
 
 
 def test_diag_line_reports_optional_prompt_nodes():
@@ -221,25 +222,7 @@ def test_diag_line_reports_optional_prompt_nodes():
 
 @pytest.mark.skipif(not PREFAB.is_file(), reason="AB 打包工程不在这台机器上")
 def test_patched_prefab_has_node_and_verifies():
-    """真预制件里节点在、几何对、自校验过 —— 这是"重打 AB 之后按钮会出现"的唯一凭据。"""
-    import sys
-    sys.path.insert(0, str(ROOT / "scripts" / "dev"))
-    import prefab_patch_prompt_reset as M
-
-    text = _read(PREFAB)
-    assert M.verify(text) is True, "补丁脚本的自校验没过"
-    pf = M.Prefab(text)
-    go = pf.find_go("ResetPromptBtn")
-    assert go, "预制件里没有 ResetPromptBtn —— 补丁没生效？"
-    assert pf.path_of(go) == "/UIConfigAi/BG/PagePrompt/ResetPromptBtn"
-    # 幂等：再补一次必须一个字节都不变
-    assert M.patch(text) == text, "补丁不幂等"
-    # 文案/颜色（真预制件里是 Unity 的 \\uXXXX 转义）
-    label_go = re.search(r"(?m)^  m_GameObject: \{fileID: (\d+)\}",
-                         pf.doc[pf.children(pf.rt_of_go(go))[0]]).group(1)
-    txt = None
-    for c in M.RE_COMPONENT_REF.findall(pf.doc[label_go]):
-        if M.is_text_comp(pf, c):
-            txt = c
-    assert pf.field(txt, "m_Text") == M.yaml_str("重置为默认")
-    assert pf.field(txt, "m_Color") == M.TARGET_COLOR
+    from test_settings_prefab_contract import Asset
+    asset = Asset(PREFAB)
+    asset.comp("BG/PagePrompt/ResetPromptBtn", "Button")
+    assert asset.text("BG/PagePrompt/ResetPromptBtn/Label") == "重置为默认"

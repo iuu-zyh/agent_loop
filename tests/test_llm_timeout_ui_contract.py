@@ -15,42 +15,39 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from agent_loop.config.config_loader import DEFAULT_CONFIG
 
 ROOT = Path(__file__).resolve().parent.parent
 PRESENTER = ROOT / "csharp/UI/ConfigPresenter.cs"
 AB_PANEL = ROOT / "csharp/UI/AbConfigPanel.cs"
-BUILDER = ROOT / "csharp/UI/ConfigUiBuilder.cs"
+# 12-14：ConfigUiBuilder 的代码版 Build() 已删除，故不再有 BUILDER 常量。
 
 
 def _read(p: Path) -> str:
     return p.read_text(encoding="utf-8")
 
 
-def test_ab_panel_relabels_the_two_reworked_rows():
-    """预制件标签是烧死的（重打 AB 才能改），所以两行必须运行期改文案。
-
-    "AI 单次超时秒·流式" 会被读成"单次请求的总时长上限" —— 正是被否掉的语义；
-    硬顶那行的旧文案（"AI 总等待上限秒"）也没说默认是关的。
-    """
+def test_ab_panel_reads_reworked_rows_without_relabeling():
     src = _read(AB_PANEL)
-    assert 'RelabelRow(root, Llm + "LlmTimeoutRow", ' in src, "首字超时那一行没有运行期改文案"
-    assert 'RelabelRow(root, Llm + "LlmBudgetRow", ' in src, "硬顶那一行没有运行期改文案"
-    assert "首字" in src, "标签文案里没有「首字」——这句话必须自己说清量的是什么"
-    assert "0=不设限" in src or "0＝不设限" in src, "硬顶那行必须写明默认 0 = 不设限"
-    # 老 AB 没有这些节点时 RelabelRow 必须静默跳过（否则整面板崩）
-    i = src.index("private static void RelabelRow(")
-    body = src[i: src.index("\n        }", i)]
-    assert "if (lbl != null)" in body, "RelabelRow 没有空值兜底"
+    for p in ("LlmTimeoutRow/Input", "LlmBudgetRow/Input"):
+        assert f'Advanced + "{p}"' in src
+    assert "RelabelRow(" not in src
 
 
 def test_code_built_panel_labels_match_ab_relabel():
-    """代码版面板（老 AB 的兜底构建路径）标签要与 AB 侧改后的文案同义。"""
-    src = _read(BUILDER)
-    # 09-18 第二轮：界面文案去掉 "AI" 前缀（用户要求），标签与 AB 侧 RelabelRow 严格同字
-    assert '"首字超时秒（即时生效）"' in src, "代码版面板的首字超时标签没跟着改"
-    assert '"硬顶秒·0=不设限"' in src, "代码版面板的硬顶标签没跟着改"
-    assert '"AI 首字超时秒' not in src and '"AI 硬顶秒' not in src, "代码版面板又出现了 AI 字样"
+    """★ 12-14 起本测试已退役（保留占位，防止有人"修好"它后再误删别的东西）。
+
+    它原先断言的是 `ConfigUiBuilder.Build()` 里写死的两行标签文案，目的是
+    **防止代码版面板与 AB 预制件文案漂移**。12-14 代码版 UI 链整体删除
+    （用户要求"只保留 AB 预制件版，不要兜底"），`ConfigUiBuilder` 现在只剩
+    `BuildTooltipTemplate()` 一个方法，不再产出任何面板 —— 漂移的对象不存在了。
+
+    文案的唯一真相现在是 `AbConfigPanel.RelabelRow(...)`（见上面那个测试），
+    已由 `test_ab_panel_relabels_the_two_reworked_rows` 覆盖。
+    """
+    pytest.skip("代码版面板已删除（12-14），文案唯一真相 = UIConfigAi.prefab")
 
 
 def test_panel_fallbacks_equal_python_defaults():

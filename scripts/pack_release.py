@@ -80,6 +80,7 @@ EXE_OUT = EXE_BUILD_DIR / "dist" / EXE_NAME
 EXE_NUITKA_OUT = BUILD_DIR / "nuitka" / EXE_NAME
 #: 构建 exe 用的 Windows venv（干净环境：只装 requirements + pyinstaller）
 EXE_VENV_PY = EXE_BUILD_DIR / "venv" / "Scripts" / "python.exe"
+NUITKA_VENV = EXE_BUILD_DIR / "venv-nuitka"
 #: PyInstaller spec（在仓库里，是**受版本管理**的构建输入）
 EXE_SPEC = REPO / "scripts" / "AgentLoopServer.spec"
 
@@ -584,7 +585,7 @@ SHIPPED_DISTS = [
 ]
 
 
-def stage_licenses(data_dir: Path, pkg_dir: "Path | None") -> None:
+def stage_licenses(data_dir: Path, pkg_dir: "Path | None", *, build_venv: "Path | None" = None) -> None:
     """往数据根写一份 `开源许可.txt`：列明随包组件与许可，并**附上许可原文**。
 
     为什么这不是可选项（2026-09-13 改 exe 形态时才发现的合规缺口）：
@@ -619,8 +620,8 @@ def stage_licenses(data_dir: Path, pkg_dir: "Path | None") -> None:
         "",
     ]
 
-    site = (pkg_dir / "Lib" / "site-packages") if pkg_dir \
-        else (EXE_VENV_PY.parent.parent / "Lib" / "site-packages")
+    license_root = pkg_dir or build_venv or EXE_VENV_PY.parent.parent
+    site = license_root / "Lib" / "site-packages"
     found, missing = [], []
 
     def add(title: str, files) -> bool:
@@ -640,7 +641,7 @@ def stage_licenses(data_dir: Path, pkg_dir: "Path | None") -> None:
 
     # ① CPython：从 pyvenv.cfg 的 home= 找基础解释器目录
     try:
-        cfg = (pkg_dir or EXE_VENV_PY.parent.parent) / "pyvenv.cfg"
+        cfg = license_root / "pyvenv.cfg"
         home = None
         if cfg.is_file():
             for ln in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -723,6 +724,24 @@ def stage_exe(data_dir: Path, exe: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(exe, dst)
     log(f"→ {EXE_NAME}（{dst.stat().st_size / 1e6:.1f} MB，自包含）")
+
+
+def stage_standalone(data_dir: Path, source: Path) -> None:
+    """目录版使用 Launcher 已支持的 AgentLoop 子目录，不混装根层 onefile。"""
+    if not ((source / EXE_NAME).is_file()
+            and any(p.is_file() for p in source.glob("python3*.dll"))
+            and (source / "agent_loop" / "prompts").is_dir()):
+        die(f"不是完整的 Nuitka standalone 产物目录：{source}（缺入口、Python DLL 或内置提示词）")
+    for p in (source, *source.rglob("*")):
+        if p.is_symlink() or getattr(p, "is_junction", lambda: False)():
+            die(f"目录版产物不能包含符号链接或目录联接：{p}")
+        if p.name.lower() in ("config.json", DEV_ROOT_SENTINEL):
+            die(f"目录版产物不能带运行时配置或开发覆盖：{p}")
+    if (data_dir / EXE_NAME).exists():
+        die(f"目录版与 onefile 不能混装：{data_dir / EXE_NAME}")
+    dst = data_dir / RUNTIME_DIR
+    shutil.copytree(source, dst)
+    log(f"→ {RUNTIME_DIR}/{EXE_NAME}（Nuitka 目录版试验包）")
 
 
 # ---------------- 3.5) AB 资源同步 ----------------
@@ -920,7 +939,7 @@ def stage_dll(root: Path, config: str) -> None:
     log(f"已复制 DLL（{config}，{dll.stat().st_size} 字节，md5={md5(dll)[:12]}…）")
 
 
-def stage_userdata(root: Path, data_dir: Path) -> None:
+def stage_userdata(root: Path, data_dir: Path, *, standalone: bool = False) -> None:
     """config.json（空 key 模板）+ prompts/（用户可编辑副本）+ 安装说明。
 
     data_dir 由 --layout 决定：root 布局 = Mod 根；modassets 布局 = <Mod根>/ModAssets。
@@ -935,8 +954,19 @@ def stage_userdata(root: Path, data_dir: Path) -> None:
     log(f"已复制 {dst.relative_to(root)}（{sum(1 for _ in dst.rglob('*') if _.is_file())} 个文件，用户可编辑）")
 
     (root / "安装说明.txt").write_text(
-        INSTALL_TXT.replace("@DATA@", data_dir.relative_to(root).as_posix() or "."),
+        (STANDALONE_PILOT_TXT if standalone else INSTALL_TXT).replace(
+            "@DATA@", data_dir.relative_to(root).as_posix() or "."),
         encoding="utf-8")
+
+
+STANDALONE_PILOT_TXT = """\
+【本地试验包，不是发行版】
+保留整个 @DATA@/AgentLoop 目录；其中的 exe、依赖与内置提示词需一起复制。
+不要覆盖现有工坊或游戏安装，也不要与根层 AgentLoopServer.exe 混装。
+入口：@DATA@/AgentLoop/AgentLoopServer.exe；可用 --selftest 检查运行时依赖与数据路径。
+测试时使用独立数据目录和空 API Key，不改真实玩家的配置、存档或安全设置。
+如果打包时未指定游戏来源，包内不含完整游戏资源，请勿当作可直接安装的模组使用。
+"""
 
 
 INSTALL_TXT = """\
@@ -1183,13 +1213,13 @@ def install_to_project(root: Path, project: Path, layout: str) -> None:
 
 # ---------------- 6) 产出 ----------------
 
-def make_zip(root: Path, out_dir: Path, tag: str) -> Path:
+def make_zip(root: Path, out_dir: Path, tag: str, *, overwrite: bool = True) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     zpath = out_dir / f"{MOD_DIR_NAME}-{tag}.zip"
-    if zpath.exists():
+    if overwrite and zpath.exists():
         zpath.unlink()
     log(f"打包 {zpath.name}")
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    with zipfile.ZipFile(zpath, "w" if overwrite else "x", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in sorted(root.rglob("*")):
             if p.is_file():
                 z.write(p, p.relative_to(root.parent))
@@ -1357,6 +1387,8 @@ def main() -> None:
                     help="先用 PyInstaller 重新构建 exe，再铺包（约 16 秒）。"
                          "⚠ **这不是发行档**（无源码保护）——本地自测用；"
                          "发布请用 scripts/build_exe_nuitka.py 出产物再 --exe 指过去")
+    ap.add_argument("--standalone-dir", default="", metavar="DIR",
+                    help="Nuitka standalone 试验包的完整 .dist 目录（只能暂存/打 zip）")
     ap.add_argument("--portable", action="store_true",
                     help="回退到旧的**便携 CPython + 源码树**形态（不再默认；仅兼容老部署）")
     ap.add_argument("--python-version", default=DEFAULT_PY, help=f"便携 CPython 版本（--portable 用；默认 {DEFAULT_PY}）")
@@ -1378,10 +1410,10 @@ def main() -> None:
                     help="配置表比 cache 新时仍然打包（默认中止）")
     ap.add_argument("--allow-dev-paths", action="store_true",
                     help="把「开发机路径」类命中降级为警告（只给自己迭代用，别带这个开关发包）")
-    ap.add_argument("--game-root", default=os.environ.get("GGBH_GAME_ROOT", ""),
+    ap.add_argument("--game-root",
                     help="鬼谷八荒安装目录（取 ModRes/ModExcel 用；也可用环境变量 GGBH_GAME_ROOT）")
-    ap.add_argument("--out", default=str(REPO / "dist"), help="产物目录（默认只放 --zip 的产物）")
-    ap.add_argument("--stage", default=str(BUILD_DIR / "stage"),
+    ap.add_argument("--out", help="产物目录（默认只放 --zip 的产物）")
+    ap.add_argument("--stage",
                     help="中间产物目录（默认在仓库之外，见 BUILD_DIR 注释）")
     # zip 是**传输容器**，不是发行形态：走创意工坊流程（编辑器「导出模组」→ 上传）根本用不到它，
     # 走「文件拷贝分发」也是拷目录。所以默认不压；要给人发单个文件时才 --zip。
@@ -1398,7 +1430,25 @@ def main() -> None:
     ap.add_argument("--skip-deps", action="store_true", help="跳过依赖安装（复用上次的 site-packages）")
     args = ap.parse_args()
 
-    game_root = norm_path(args.game_root) if args.game_root else guess_game_root()
+    standalone_source = None
+    if args.standalone_dir:
+        if any((args.exe, args.build_exe, args.portable, args.from_export,
+                args.deploy_dev, args.deploy, args.install_to_project, args.allow_dev_paths)):
+            ap.error("--standalone-dir 只暂存试验包，不能与其他后端、部署、导出导入或放宽泄漏检查一起使用")
+        if not args.stage or Path(args.stage).exists() or Path(args.stage).is_symlink():
+            ap.error("--standalone-dir 需要指定尚不存在的独立 --stage 目录")
+        standalone_source = norm_path(args.standalone_dir).resolve()
+        if Path(args.stage).resolve().is_relative_to(standalone_source):
+            ap.error("--stage 不得位于 --standalone-dir 的产物目录内")
+        if args.zip and not args.out:
+            ap.error("目录版试验 zip 需要显式指定 --out 目录")
+    args.stage = args.stage or str(BUILD_DIR / "stage")
+    args.out = args.out or str(REPO / "dist")
+
+    game_arg = args.game_root
+    if game_arg is None and standalone_source is None:
+        game_arg = os.environ.get("GGBH_GAME_ROOT", "")
+    game_root = norm_path(game_arg) if game_arg else (None if standalone_source is not None else guess_game_root())
 
     # 最前头的独立入口：吃「导出模组」的产物（不打包、不铺工程，只核对 + 装游戏）
     if args.from_export:
@@ -1437,13 +1487,14 @@ def main() -> None:
     use_exe = not args.portable
     log(f"仓库   = {REPO}")
     log(f"游戏   = {game_root or '(未指定，AB/ModExcel 会缺失)'}")
-    log("形态   = " + (f"自包含 exe（{EXE_NAME}）" if use_exe
+    log("形态   = " + ("Nuitka standalone 目录版（试验）" if args.standalone_dir
+                        else f"自包含 exe（{EXE_NAME}）" if use_exe
                         else f"便携 CPython {args.python_version} + 源码树，保护={args.protect}"))
     log(f"布局   = {args.layout}"
         + ("（运行时+配置放 ModAssets/，供编辑器导出带走）" if args.layout == LAYOUT_MODASSETS else ""))
 
     # 编辑器工程目录提前解析：AB 同步与「AB 从哪读」都要用它
-    proj = norm_path(args.project_dir) if args.project_dir else guess_mod_project()
+    proj = None if args.standalone_dir else (norm_path(args.project_dir) if args.project_dir else guess_mod_project())
 
     # AB 三处槽位对齐（Unity 工作区 / 官方查找路径 / 发行槽位），以最新的一份为准。
     # 放在最前面：后面无论「取 AB 进包」还是「铺进工程」，读到的都是同一份最新的。
@@ -1463,7 +1514,9 @@ def main() -> None:
             f"请用默认值（{BUILD_DIR / 'stage'}）或仓库外的路径。")
     except ValueError:
         pass    # 在仓库外，正常
-    if stage.exists():
+    if standalone_source is not None:
+        stage.mkdir(parents=True, exist_ok=False)
+    elif stage.exists():
         shutil.rmtree(stage)
     root = stage / MOD_DIR_NAME
     # 两种布局：modassets 把「运行时 + 用户数据」一起塞进官方槽位 ModAssets/，
@@ -1471,7 +1524,9 @@ def main() -> None:
     data_dir = root / "ModAssets" if args.layout == LAYOUT_MODASSETS else root
     data_dir.mkdir(parents=True, exist_ok=True)
 
-    if use_exe:
+    if standalone_source is not None:
+        stage_standalone(data_dir, standalone_source)
+    elif use_exe:
         # 现在的发行形态：一个 ~18MB 的自包含 exe 顶掉「便携 CPython + 我们的代码 + 第三方依赖」三件套
         exe_src = build_exe() if args.build_exe else resolve_exe(args.exe)
         report_exe_backend(exe_src)
@@ -1495,15 +1550,17 @@ def main() -> None:
         check_config_freshness(game_root / "ModExportData" / MOD_DIR_NAME,
                                norm_path(args.excel_project) if args.excel_project else guess_mod_project(),
                                args.allow_stale_config)
-    stage_userdata(root, data_dir)
+    stage_userdata(root, data_dir, standalone=standalone_source is not None)
     # 许可合规：PSF/Apache 都要求版权声明随二进制分发保留（见函数注释）
-    stage_licenses(data_dir, None if use_exe else data_dir / RUNTIME_DIR)
+    stage_licenses(data_dir, None if use_exe else data_dir / RUNTIME_DIR,
+                   build_venv=NUITKA_VENV if standalone_source is not None else None)
 
     scan_leaks(root, allow_dev_paths=args.allow_dev_paths)
 
     if args.zip:
-        make_zip(root, Path(args.out),
-                 "exe" if use_exe else f"cp{''.join(args.python_version.split('.')[:2])}-{args.protect}")
+        tag = ("standalone-pilot" if standalone_source is not None
+               else "exe" if use_exe else f"cp{''.join(args.python_version.split('.')[:2])}-{args.protect}")
+        make_zip(root, Path(args.out), tag, overwrite=standalone_source is None)
     if args.install_to_project:
         if not proj:
             die("--install-to-project 需要 --project-dir 或 GGBH_MOD_PROJECT_DIR")

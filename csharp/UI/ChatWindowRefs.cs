@@ -1,7 +1,7 @@
 /// <summary>
 /// 对话 UI 构建产物引用包 —— 纯数据类（非 MonoBehaviour）。
 ///
-/// 职责只有一项：把 ChatUiBuilder 搭好的整棵 UGUI 节点树握在手里，
+/// 职责只有一项：把 `UIChatAi.prefab`（`AbChatPanel.CollectRefs`）里预制好的 UGUI 节点握在手里，
 /// 让 ChatWindow / ChatPresenter 通过字段访问，而不是到处 Find/GetComponent。
 /// 没有任何方法，也不持有逻辑。
 /// </summary>
@@ -26,7 +26,7 @@ namespace AgentLoopBridge
         /// **可选**：缺失时侧边栏不搭、开关只记一行日志，其余功能一字不变。
         /// ⚠️ 10-19 之前 `AbChatPanel.CollectRefs` **从不填这个字段**（恒 null）——
         ///   本次补上 `FindRt(root, "BG")`。谁把它再删掉，侧边栏就会静默消失
-        ///   （`ToolPanel.Build` 只打一行"BG 为空"就返回）。</summary>
+        ///   （`ToolPanel.Bind` 只打一行"BG 为空"就返回）。</summary>
         public RectTransform Window;
         /// <summary>当前 NPC 名（BG/NpcInput 顶部，Enter 自动填充，只读展示当前对话对象；不再支持手改切换）。</summary>
         public InputField NpcLabel;
@@ -102,6 +102,59 @@ namespace AgentLoopBridge
         public RawImage PortraitLeft;
         /// <summary>旧右立绘占位（已废弃，恒 null）；保留以兼容未启用 AB_UI 的代码分支</summary>
         public RawImage PortraitRight;
+
+        // ---- 对话窗组件（12-15 从运行期现搭迁入 UIChatAi.prefab；节点缺失时全部按可选容错）----
+        /// <summary>顶栏「工具」钮（契约 BG/ToolBtn，出厂隐藏；只在单聊可见）。</summary>
+        public GameObject ToolButton;
+        /// <summary>顶栏「须知」钮（契约 BG/NoticeBtn，出厂隐藏；群聊时与踢人互斥）。</summary>
+        public GameObject NoticeButton;
+        /// <summary>右侧「可做的事」面板根（契约 BG/ToolSidePanel，出厂隐藏；外观/布局全在预制件）。</summary>
+        public GameObject ToolPanel;
+        /// <summary>工具面板头部关闭钮（契约 BG/ToolSidePanel/Head/Close）</summary>
+        public Button ToolPanelClose;
+        /// <summary>工具面板滚动区（契约 BG/ToolSidePanel/Scroll）</summary>
+        public ScrollRect ToolPanelScroll;
+        /// <summary>工具面板行容器（契约 BG/ToolSidePanel/Scroll/Viewport/Content）</summary>
+        public RectTransform ToolPanelContent;
+        /// <summary>工具面板行模板（契约 BG/ToolSidePanel/Templates/Row，出厂隐藏）</summary>
+        public GameObject ToolRowTemplate;
+        /// <summary>工具面板分组标题模板（契约 BG/ToolSidePanel/Templates/Group，出厂隐藏）</summary>
+        public GameObject ToolGroupTemplate;
+
+        /// <summary>左侧「修改压缩纪要」面板根（契约 BG/CompactEditPanel，出厂隐藏）</summary>
+        public GameObject CompactEditPanel;
+        /// <summary>纪要文本域容器（契约 BG/CompactEditPanel/Field，预制件自带 RectMask2D）</summary>
+        public RectTransform CompactEditField;
+        /// <summary>纪要多行输入框（契约 BG/CompactEditPanel/Field/EditInput，MultiLineNewline / 20000 字）</summary>
+        public InputField CompactEditInput;
+        /// <summary>纪要面板状态行（契约 BG/CompactEditPanel/Status）</summary>
+        public Text CompactEditStatus;
+        /// <summary>纪要面板发送钮（契约 BG/CompactEditPanel/Send）</summary>
+        public Button CompactEditSend;
+        /// <summary>纪要面板发送钮文案（契约 BG/CompactEditPanel/Send/Label）</summary>
+        public Text CompactEditSendLabel;
+        /// <summary>纪要面板关闭钮（契约 BG/CompactEditPanel/Head/Close）</summary>
+        public Button CompactEditClose;
+
+        /// <summary>「↓ N条新消息」浮动钮（契约 BG/Scroll/NewMsgBtn，出厂隐藏）</summary>
+        public GameObject NewMsgButton;
+        /// <summary>新消息浮动钮文案（契约 BG/Scroll/NewMsgBtn/Label）</summary>
+        public Text NewMsgButtonLabel;
+
+        /// <summary>@ 候选浮层根（契约 BG/Input/MentionPick，出厂隐藏）</summary>
+        public GameObject MentionPick;
+        /// <summary>@ 候选行模板（契约 BG/Input/MentionPick/Row，出厂隐藏）</summary>
+        public GameObject MentionRowTemplate;
+
+        /// <summary>图片附件预览条根（契约 BG/Input/AttachPreview，出厂隐藏；自带 ignoreLayout）</summary>
+        public GameObject AttachPreview;
+        /// <summary>附件缩略图模板（契约 BG/Input/AttachPreview/Thumb，出厂隐藏）</summary>
+        public GameObject AttachThumbTemplate;
+
+        /// <summary>内心思量折叠行模板（契约 BG/Templates/ThinkGroup，出厂隐藏）</summary>
+        public GameObject ThinkGroupTemplate;
+        /// <summary>压缩纪要折叠行模板（契约 BG/Templates/SummaryGroup，出厂隐藏）</summary>
+        public GameObject SummaryGroupTemplate;
 
         // ---- 行模板（构建后 SetActive(false)，运行时克隆实例化）----
         /// <summary>玩家气泡（深蓝右对齐）</summary>

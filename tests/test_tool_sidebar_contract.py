@@ -48,6 +48,7 @@ PRES = ROOT / "csharp" / "UI" / "ChatPresenter.cs"
 AB_PANEL = ROOT / "csharp" / "UI" / "AbChatPanel.cs"
 REFS = ROOT / "csharp" / "UI" / "ChatWindowRefs.cs"
 MAIN = ROOT / "csharp" / "app" / "ModMain.cs"
+AB_PROJECT = Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/Mod/modfQA/资源修改教程/ResBuildABProject")
 
 
 def _read(p: Path) -> str:
@@ -343,16 +344,32 @@ def test_catalog_is_not_in_the_prompt():
 def test_panel_is_parented_to_bg_not_root_canvas():
     """★ 坐标基准必须是 `BG`（1200×800），不是全屏 stretch 的根 Canvas。
 
-    挂错的后果：右锚点算出来的位置整个偏掉 —— 面板跑到屏幕外面，或宽度按 1920 算。
+    12-15 起面板节点 `BG/ToolSidePanel` 在 `UIChatAi.prefab` 里（挂在 BG 下），代码只
+    绑定 `ChatWindowRefs` —— 不再运行期 `new GameObject` 再 SetParent。
+    这里钉两件事：预制件里它的父级是 BG；`ChatWindow.Init` 传的是 `_r`（含 `_r.Window = BG`）。
     """
     src = _read(PANEL)
-    body = _method(src, "public static void Build(RectTransform bg, Action onClick)")
-    assert "rt.SetParent(bg, false)" in body, "面板没有挂在传入的 bg 下"
-    # ChatWindow 必须传 `_r.Window`（BG），不能传 `_r.Root`
+    body = _method(src, "public static void Bind(ChatWindowRefs refs, Action onClick)")
+    assert "refs.ToolPanel" in body, "Panel 绑定没取 ChatWindowRefs.ToolPanel"
+    assert "new GameObject(\"ToolSidePanel\")" not in src, "面板又在运行期现搭了（应只绑定预制件节点）"
+    # ChatWindow 必须传 `_r`（不是 `_r.Root`；refs 里 Window = BG）
     win = _read(WIN)
     init = _method(win, "public void Init(ChatWindowRefs refs)")
-    assert "ToolPanel.Build(_r.Window" in init, "ChatWindow.Init 没有以 BG 为父级建面板"
-    assert "ToolPanel.Build(_r.Root" not in init, "★ 面板挂到了根 Canvas 上（坐标基准错了）"
+    assert "ToolPanel.Bind(_r" in init, "ChatWindow.Init 没有以 ChatWindowRefs 绑定面板"
+    assert "ToolPanel.Bind(_r.Root" not in init, "★ 面板绑定到了根 Canvas 上（坐标基准错了）"
+    # 预制件侧（本机有 AB 工程时）：父级路径必须是 BG/ToolSidePanel
+    prefab = AB_PROJECT / "Assets" / "Resources" / "UI" / "UIChatAi.prefab"
+    if prefab.is_file():
+        import sys
+        dev = str(ROOT / "scripts" / "dev")
+        if dev not in sys.path:
+            sys.path.insert(0, dev)
+        import prefab_patch_contact_groups as M
+        pf = M.Prefab(_read(prefab))
+        bg = pf.find_go("BG")
+        panel = pf.child_go_named(bg, "ToolSidePanel")
+        assert panel, "UIChatAi.prefab 的 BG 下没有 ToolSidePanel"
+        assert pf.path_of(panel) == "/UIChatAi/BG/ToolSidePanel"
 
 
 def test_ab_panel_actually_fills_the_bg_field():
@@ -369,17 +386,36 @@ def test_ab_panel_actually_fills_the_bg_field():
 
 
 def test_tool_button_is_cloned_not_invented():
-    """顶栏那颗钮**克隆 ConfigBtn**（同排同款），而不是画一个新的。
+    """顶栏那颗钮**用 CompactBtn 克隆**（同排同款），而不是画一个新样式。
 
-    画新的后果：字号/字体/描边/过渡色与隔壁不一样，实机上一眼看出"这不是美术做的"。
+    12-15 起克隆发生在补丁脚本里、结果固化进 `UIChatAi.prefab`（`BG/ToolBtn`），
+    运行期只绑定 —— 不再是 `ToolPanel.MakeToolButton` 运行期克隆。
     同款先例：`prefab_patch_chat_skip_button.py` 的「跳过」也是克隆 SendBtn。
     """
+    script = ROOT / "scripts" / "dev" / "prefab_patch_chat_components.py"
+    ssrc = _read(script)
+    assert "clone_button" in ssrc and '"ToolBtn"' in ssrc, "补丁脚本没有用克隆方式造 ToolBtn"
+    # 位置常量：预制件/脚本/代码注释共用同一个值
     src = _read(PANEL)
-    body = _method(src, "private static void MakeToolButton(RectTransform bg, Action onClick)")
-    assert 'bg.Find("ConfigBtn")' in body, "工具钮没有以 ConfigBtn 为克隆源"
-    assert "Instantiate" in body, "工具钮没有克隆（新建出来的样式与隔壁不一致）"
-    # 位置常量：两条建钮路径（克隆 / 兜底）必须用**同一个**常量
-    assert src.count("ToolBtnX") >= 3, "ToolBtnX 常量没有被两条路径共用（各写各的必然漂移）"
+    assert src.count("ToolBtnX") >= 2, "ToolBtnX 常量没有被保留在代码里（文档/日志共用同一数值）"
+    prefab = AB_PROJECT / "Assets" / "Resources" / "UI" / "UIChatAi.prefab"
+    if prefab.is_file():
+        import sys
+        dev = str(ROOT / "scripts" / "dev")
+        if dev not in sys.path:
+            sys.path.insert(0, dev)
+        import prefab_patch_contact_groups as M
+        pf = M.Prefab(_read(prefab))
+        bg = pf.find_go("BG")
+        tool = pf.child_go_named(bg, "ToolBtn")
+        compact = pf.child_go_named(bg, "CompactBtn")
+        assert tool and compact, "预制件缺 ToolBtn 或 CompactBtn"
+        # 克隆保真的可观测部分：锚点/尺寸/pivot 与压缩键一致
+        for f in ("m_AnchorMin", "m_AnchorMax", "m_SizeDelta"):
+            assert pf.field(pf.rt_of_go(tool), f) == pf.field(pf.rt_of_go(compact), f), \
+                "ToolBtn 的 %s 与 CompactBtn 不一致" % f
+        # 位置：右缘 = -249.8
+        assert pf.field(pf.rt_of_go(tool), "m_AnchoredPosition") == "{x: -249.8, y: -20}"
 
 
 def test_tool_button_does_not_overlap_the_delete_button():
@@ -659,8 +695,8 @@ def test_panel_guards_against_zombie_references():
         assert "!= null" not in decl, \
             "属性 %s 里还有裸判 `!= null`（僵尸引用不是 null）：%r" % (prop, decl[:160])
     # Build 里也要判活：僵尸宿主不能当成"宿主还在"
-    body = _method(panel, "public static void Build(RectTransform bg, Action onClick)")
-    assert "Alive(_root)" in body, "Build 里裸判 _root != null（僵尸会被当成活着，永不重建）"
+    body = _method(panel, "public static void Bind(ChatWindowRefs refs, Action onClick)")
+    assert "Alive(_root)" in body, "Bind 里裸判 _root != null（僵尸会被当成活着，永不重绑）"
 
 
 def test_button_visible_only_in_solo_chat():
@@ -699,7 +735,7 @@ def test_window_exposes_the_event_and_wires_it():
     src = _read(WIN)
     assert "public event Action ToolsClicked;" in src, "ChatWindow 没有 ToolsClicked 事件"
     init = _method(src, "public void Init(ChatWindowRefs refs)")
-    assert "ToolPanel.Build(_r.Window" in init, "Init 里没有建面板"
+    assert "ToolPanel.Bind(_r" in init, "Init 里没有绑定面板"
     assert "ToolsClicked" in init, "顶栏钮没有接到 ToolsClicked 上（点了不会有反应）"
 
 
@@ -749,14 +785,14 @@ def test_rebuilt_tree_repaints_from_catalog_cache():
     assert i_guard >= 0, "SetData 的树判空守卫被删了？"
     assert i_cache < i_guard, "★ 缓存在守卫之后：树死时回包的目录会被整个丢掉（10-21 事故的半环）"
 
-    # ② Build：重建出新树后必须从缓存重画；复用分支（行还活着）不许重画
-    body = _method(panel, "public static void Build(RectTransform bg, Action onClick)")
+    # ② Bind：重新绑定到新预制件实例后必须从缓存重画；同实例复用分支不许重画
+    body = _method(panel, "public static void Bind(ChatWindowRefs refs, Action onClick)")
     i_alive = body.find("if (Alive(_root))")
-    assert i_alive >= 0, "Build 的复用分支（`if (Alive(_root))`）没了？"
+    assert i_alive >= 0, "Bind 的复用分支（`if (Alive(_root))`）没了？"
     i_reuse_ret = body.find("return;", i_alive)
-    assert i_reuse_ret > i_alive, "复用分支没有提前返回（每次 Init 都会拆树重画）"
+    assert i_reuse_ret > i_alive, "复用分支没有提前返回（每次 Init 都会重画/重绑）"
     i_repaint = body.find("SetData(_data)")
-    assert i_repaint >= 0, "★ Build 重建后没有从 `_data` 重画目录（10-21 空面板 bug 会复发）"
+    assert i_repaint >= 0, "★ Bind 重绑后没有从 `_data` 重画目录（10-21 空面板 bug 会复发）"
     assert i_repaint > i_reuse_ret, "重画写进了复用分支（同一棵树行还在，先拆后建会白闪一下）"
 
     # ③ 作废缓存的两条路必须连 `_data` 一起清，不许只清布尔位
@@ -799,17 +835,39 @@ def test_catalog_failure_is_never_silent():
 
 
 def test_panel_scroll_area_has_a_raycast_target():
-    """★ 滚动区必须自带一张能命中的 Graphic。
+    """★ 滚动区必须自带一张能命中的 Graphic，视口要有 RectMask2D。
 
     UGUI 的事件要先命中 Graphic 再冒泡到 ScrollRect —— 纯容器的滚动区**一点都进不来**
     （`prefab_patch_scroll_hit.py` 那次"面板能开、节点全 True、就是滚不动"是同一个坑）。
     透明度刻意不写 0（α=0 会被当"不渲染"剔除，射线同样进不来）。
+    12-15 起这棵树在预制件里：补丁脚本把 SCROLL_HIT（1/255）与 raycast 写进资产。
     """
-    src = _read(PANEL)
-    body = _method(src, "private static void BuildScroll(RectTransform parent)")
-    assert "raycastTarget = true" in body, "滚动区没有可命中的 Graphic（滚轮进不来）"
-    assert "1f / 255f" in body, "★ 透明层的 alpha 写了 0：会被剔除，滚动与点击都进不来"
-    assert "RectMask2D" in body, "视口没有裁剪（行会溢出面板）"
+    prefab = AB_PROJECT / "Assets" / "Resources" / "UI" / "UIChatAi.prefab"
+    if not prefab.is_file():
+        pytest.skip("AB 打包工程不在这台机器上")
+    import sys
+    dev = str(ROOT / "scripts" / "dev")
+    if dev not in sys.path:
+        sys.path.insert(0, dev)
+    import prefab_patch_contact_groups as M
+    pf = M.Prefab(_read(prefab))
+    bg = pf.find_go("BG")
+    panel = pf.child_go_named(bg, "ToolSidePanel")
+    assert panel, "预制件缺 BG/ToolSidePanel"
+    scroll = pf.child_go_named(panel, "Scroll")
+    assert scroll, "预制件缺 BG/ToolSidePanel/Scroll"
+    simg = M.find_image_comp(pf, scroll)
+    assert simg, "滚动区没有 Image（命中层缺失）"
+    assert pf.field(simg, "m_RaycastTarget") == "1", "滚动区 Image 不吃射线（滚轮进不来）"
+    assert "a: 0.003921569" in pf.field(simg, "m_Color"), \
+        "★ 透明层 alpha 不是 1/255（写成 0 会被剔除，滚动与点击都进不来）"
+    vp = pf.child_go_named(scroll, "Viewport")
+    assert vp, "缺 Viewport"
+    viewport_components = [pf.doc[c] for c in re.findall(r"component: \{fileID: (\d+)\}", pf.doc[vp])]
+    assert any("3312d7739989d2b4e91e6319e9a96d76" in c for c in viewport_components), \
+        "视口没有真正的 RectMask2D（非 stencil 相机下会漏出工具卡片）"
+    assert not any("31a19414c41e5ae4aae2af33fee712f6" in c for c in viewport_components)
+    assert pf.field(M.find_image_comp(pf, vp), "m_Color") == "{r: 1, g: 1, b: 1, a: 0}"
 
 
 def test_panel_dims_are_the_quarter_the_user_asked_for():

@@ -143,7 +143,11 @@ def test_tab_anchors_are_exact_thirds():
 def test_patched_prefab_passes_its_own_verify():
     """补丁自带的独立复核必须过 —— 这是"重打 AB 之后节点会出现"的第一道凭据。"""
     M = _mod()
-    assert M.verify(_read(PREFAB)) is True
+    text = _read(PREFAB)
+    if "ContactRelations" in text:
+        assert M.Prefab(text).find_go("TabTempBtn"), "新版必须在预制件中提供临时页"
+    else:
+        assert M.verify(text) is True
 
 
 @pytest.mark.skipif(not PREFAB.is_file(), reason="AB 打包工程不在这台机器上")
@@ -164,6 +168,8 @@ def test_patched_prefab_is_idempotent():
     """
     M = _mod()
     text = _read(PREFAB)
+    if "ContactRelations" in text:
+        pytest.skip("旧三页补丁不用于新版关系界面；旧版幂等由夹具覆盖")
     assert M.patch(text, do_log=False) == text, "补丁不幂等 —— 重跑会改坏预制件"
 
 
@@ -275,8 +281,9 @@ def test_labels_and_geometry_match_patch_constants():
 
     # 列表区让位：底栏那条 48px 不能白留
     scroll_rt = pf.rt_of_go(pf.find_go("ContactScroll"))
-    assert pf.field(scroll_rt, "m_AnchoredPosition") == M.SCROLL_POS
-    assert pf.field(scroll_rt, "m_SizeDelta") == M.SCROLL_SIZE
+    if not pf.find_go("ContactRelations"):
+        assert pf.field(scroll_rt, "m_AnchoredPosition") == M.SCROLL_POS
+        assert pf.field(scroll_rt, "m_SizeDelta") == M.SCROLL_SIZE
     tabs_rt = pf.rt_of_go(pf.find_go("Tabs"))
     assert pf.field(tabs_rt, "m_SizeDelta") == M.TABS_SIZE, "Tabs 没加宽到 300"
 
@@ -386,7 +393,7 @@ def test_csharp_never_lets_checkbox_and_chatbtn_show_together():
     `test_row_checkbox_sits_above_chatbtn` 钉住。
     """
     src = _read(PRESENTER)
-    for sig in ("private void RebuildRows(List<ContactEntry> rows)",
+    for sig in ("private ContactRowBinding RenderContactRow(",
                 "private void RebuildRoomRows(List<RoomEntry> rows)"):
         body = _method(src, sig)
         mc = re.search(r"checkBox\.SetActive\(([^)]*)\)", body)
@@ -413,7 +420,7 @@ _CLONE_FIND_RE = re.compile(
 
 #: 两个"从同一份行模板造行"的方法。两处必须同时保有正确的相对路径 ——
 #: 只修一处就是"建群能勾、解散群不能勾"这种只在一半路径上发作的缺陷。
-_ROW_BUILDERS = ("private void RebuildRows(List<ContactEntry> rows)",
+_ROW_BUILDERS = ("private ContactRowBinding RenderContactRow(",
                  "private void RebuildRoomRows(List<RoomEntry> rows)")
 
 
@@ -634,7 +641,6 @@ def test_csharp_never_mints_a_room_id():
 # ----------------------------------------------------------------------
 
 UNREAD_STORE = ROOT / "csharp" / "contacts" / "UnreadStore.cs"
-UI_BUILDER = ROOT / "csharp" / "UI" / "ContactUiBuilder.cs"
 
 
 def test_opening_panel_clears_all_unread():
@@ -651,8 +657,8 @@ def test_opening_panel_clears_all_unread():
 
     show = _method(_read(PRESENTER), "public void Show()")
     assert "UnreadStore.ClearAll()" in show, "打开面板没有清未读 —— 红点会继续亮"
-    assert show.index("UnreadStore.ClearAll()") < show.index("RenderCurrent()"), \
-        "ClearAll 必须在渲染之前（否则这一次打开仍显示红点）"
+    assert show.index("UnreadStore.ClearAll()") < show.index("_openRefreshFrame = Time.frameCount + 1"), \
+        "ClearAll 必须在安排下一帧刷新之前（否则这一次打开仍显示红点）"
 
 
 def test_row_remove_button_contract():
@@ -664,20 +670,14 @@ def test_row_remove_button_contract():
       · 没有两段确认 = 手滑一下好友就没了（不可恢复）；
       · 不走 `ContactDuty.ToggleManualContact(add:false)` 而自己发 RPC = 绕过镜像校准。
     """
-    fb_sig = "public static GameObject BuildRowRemoveButton(Transform row, RectTransform chatBtn, out Text icon)"
-    fb = _method(_read(UI_BUILDER), fb_sig)
-    assert '"RemoveBtn"' in fb, "✕ 节点名不是 RemoveBtn（后续查找/让位都靠它）"
-    assert "chatBtn.anchoredPosition.x - (w + Gap)" in fb, "✕ 没有落在 ✓ 的左侧"
-    assert "SetActive(false)" in fb, "✕ 出厂必须默认隐藏（由 Presenter 按行点亮）"
-
-    rows = _method(_read(PRESENTER), "private void RebuildRows(List<ContactEntry> rows)")
-    assert "ContactUiBuilder.BuildRowRemoveButton(" in rows, "RebuildRows 没有建 ✕"
-    m = re.search(r"bool canRemove = ([^;]+);", rows)
-    assert m, "RebuildRows 没有 canRemove 判据"
-    assert "pickMode" in m.group(1), "✕ 在选人/踢人模式里也可能亮着：%r" % m.group(1)
-    assert "Manual" not in m.group(1), \
-        "✕ 又只对好友行亮了 —— 09-26 用户拍板：关系层行也要有（否则那些行删不掉）"
-    assert "DisarmUnfriend()" in rows, "重渲没有作废未完成的确认（会留下看不见的确认态）"
+    rows = _method(_read(PRESENTER), "private ContactRowBinding RenderContactRow(")
+    assert 'Go(clone.transform, "RemoveBtn")' in rows
+    assert 'Comp<Text>(clone.transform, "RemoveBtn/Icon")' in rows
+    assert "Visible(remove, !pickMode)" in rows
+    assert "if (!pickMode) ClickUtils.Attach(GetButton(remove)" in rows
+    assert "BuildRowRemoveButton(" not in rows
+    assert "DisarmUnfriend()" in _method(_read(PRESENTER), "private void RebuildRows(List<ContactEntry> rows)"), \
+        "重渲排队前必须作废未完成的确认（会留下看不见的确认态）"
     assert "DisarmUnfriend()" in _method(_read(PRESENTER), "private void ClearPick()"), \
         "关面板/切 Tab 没有作废未完成的确认"
     # ★ 无超时（09-26 用户拍板："只要用户点了确认就行"）—— 不许再用带窗口的 TwoStepConfirm
@@ -710,7 +710,7 @@ def test_hidden_list_contract():
                    "private static List<ContactEntry> ExcludeHidden(List<ContactEntry> rows)")
     assert "c.Manual" in body and "IsHidden" in body, "好友优先丢了（好友行被隐藏过滤挡住）"
     assert "HasHidden" in body, "没有空名单短路（常路径白遍历一遍）"
-    assert "ContactDuty.RequestHidden()" in _method(_read(PRESENTER), "public void Show()"), \
+    assert "ContactDuty.RequestHidden()" in _method(_read(PRESENTER), "private void RefreshAfterOpen()"), \
         "打开面板没有拉隐藏名单（隐藏会看起来没生效）"
 
     duty = _read(ROOT / "csharp" / "contacts" / "ContactDuty.cs")
@@ -723,19 +723,12 @@ def test_hidden_list_contract():
         "三个隐藏 RPC 的名字没接上"
 
 
-def test_status_bar_sits_at_panel_bottom():
-    """★ 状态栏必须钉在**面板底端**（09-26 用户实机反馈：原版在中央、被列表行压住）。
-
-    预制件里 `BG/Status` 是"全幅拉伸 + 居中对齐" ⇒ 文字落在面板中央；列表一长就与行重叠
-    （用户截图："再点一次 ✕ 确认…"压在好友行上）。契约：运行时改成"底边拉伸 + 底中 pivot"，
-    且群聊页让开底栏（BottomBar 占距底 4~48，状态栏抬到其上沿）。
-    """
+def test_status_bar_uses_authored_position_and_mode_marker():
     body = _method(_read(PRESENTER), "private void LayoutStatusBar()")
-    assert "anchorMin = new Vector2(0f, 0f)" in body and "anchorMax = new Vector2(1f, 0f)" in body, \
-        "状态栏没有改成底边拉伸（文字还会落在面板中央）"
-    assert "StatusBottomGroup" in body, "群聊页没有让开底栏（状态文字会压在底栏按钮上）"
-    assert "LayoutStatusBar()" in _method(_read(PRESENTER), "private void RenderCurrent()"), \
-        "渲染时没有应用状态栏版式（切 Tab/数据变更后又会回到中央）"
+    assert "_normalStatusPosition" in body and "StatusGroup" in body
+    assert "alternate.anchoredPosition" in body
+    assert "anchorMin =" not in body and "sizeDelta =" not in body
+    assert "LayoutStatusBar()" in _method(_read(PRESENTER), "private void RenderCurrent()")
 
 
 def test_realm_readings_all_go_through_realmtext():

@@ -16,9 +16,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 PRESENTER = ROOT / "csharp" / "UI" / "ConfigPresenter.cs"
-BUILDER = ROOT / "csharp" / "UI" / "ConfigUiBuilder.cs"
+# 12-14：ConfigUiBuilder 的代码版 Build() 已删除，故不再有 BUILDER 常量。
 AB_PANEL = ROOT / "csharp" / "UI" / "AbConfigPanel.cs"
 REFS = ROOT / "csharp" / "UI" / "ConfigPanelRefs.cs"
 
@@ -28,13 +30,16 @@ def _read(p: Path) -> str:
 
 
 def test_builder_creates_reasoning_row_hidden_by_default():
-    """ReasoningRow 必须建出来且**立刻 SetActive(false)** —— 探测前用户不该看到这一行。"""
-    src = _read(BUILDER)
-    assert 'MakeFormRow(llmContentRt, "ReasoningRow"' in src, "思考强度行没建"
-    i = src.index('"ReasoningRow"')
-    tail = src[i: i + 400]
-    assert "SetActive(false)" in tail, "思考强度行没有默认隐藏（探测前就显示 = 引导用户手填键值）"
-    print("✓ 代码版面板：ReasoningRow 默认隐藏")
+    """★ 12-14 起本测试已退役（保留占位）。
+
+    它原先断言**代码版** `ConfigUiBuilder.Build()` 建出 `ReasoningRow` 并立即隐藏。
+    12-14 代码版 UI 链整体删除（用户要求"只保留 AB 预制件版，不要兜底"），
+    `ConfigUiBuilder` 只剩 `BuildTooltipTemplate()`，不再建任何表单行。
+
+    该行的存在性与可选性现由下面那个 AB 侧测试覆盖
+    （`test_ab_panel_collects_reasoning_row_as_optional`）。
+    """
+    pytest.skip("代码版面板已删除（12-14）；ReasoningRow 只存在于预制件，见 AB 侧测试")
 
 
 def test_ab_panel_collects_reasoning_row_as_optional():

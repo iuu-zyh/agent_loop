@@ -1,18 +1,19 @@
 /// <summary>
-/// 群聊 @ 候选浮层（11-21）。
+/// 群聊 @ 候选浮层（11-21；12-15 迁入预制件）。
 ///
 /// 【它是什么】
 /// 玩家在群聊输入框里打 `@`，就在输入框**上方**浮出一列成员名；继续打字按子串过滤。
 /// 点一行（或按 ↑↓ 选中后 Enter/Tab）就把 `@查询词` 换成 `@完整名字 `。
 ///
 /// 【为什么浮层在输入框**上方**而不是下方】
-/// 输入框贴着窗口底边（`ChatUiBuilder` 把 `ChatInput` 放在 `bottomRt` 里），
+/// 输入框贴着窗口底边（预制件 `BG/Input/ChatInput` 在 `BG/Input` 里），
 /// 下方没有空间 —— 浮层会被窗口裁掉。放上方与微信一致。
 ///
-/// 【为什么自己建树，不复用预制件】
-/// 预制件（AB）里没有这个节点，而"重打 AB"是发行流程（见 `docs/rebuild-ab-checklist.md`），
-/// 不该为一行浮层付这个代价。本仓已有先例：`ToolPanel` / `NoticePanel` / `CompactEditPanel`
-/// 都是运行期用 `UiKit` 现建的树。
+/// 【外观在预制件，逻辑在代码】
+/// 12-15 起浮层节点 `BG/Input/MentionPick`（底板 Image + VLG + CSF + `Row` 模板）在
+/// `UIChatAi.prefab` 里（`scripts/dev/prefab_patch_chat_components.py` 补入，889 段）。
+/// 本类只做绑定与状态：取节点（`EnsureBuilt` 也会在没绑定时按父级兜底找一次）、克隆 `Row`、
+/// 维护高亮/owner/候选列表。预制件里没有第二个树要维护。
 ///
 /// 【它不认识游戏与协议】
 /// 本类只做"画一列可点的名字 + 告诉调用方选了哪个"。候选从哪来、选中后怎么改输入框，
@@ -33,7 +34,7 @@ namespace AgentLoopBridge
 {
     internal static class MentionPickPanel
     {
-        // ---- 版式 ----
+        // ---- 版式（与预制件 `BG/Input/MentionPick` 逐项对应；FitWidth 定宽仍走这几个常量）----
         private const float RowH = 34f;          // 一行候选
         private const float Gap = 2f;            // 行距
         private const float PadY = 6f;           // 上下内缩
@@ -41,16 +42,14 @@ namespace AgentLoopBridge
         private const float MaxW = 340f;         // 最宽（浮层不该比输入框还宽太多）
         private const float CharW = 17f;         // 估算字宽（与候选字号配套，只用来定宽度）
 
-        // ---- 配色（与对话窗同一套浅色底，见 ToolPanel 的取色）----
-        private static readonly Color BgColor = new Color(0.964f, 0.960f, 0.956f, 0.99f);
+        // ---- 配色（与预制件同一套浅色底；运行期只改高亮行的 Image 颜色）----
         private static readonly Color RowHot = new Color(0.850f, 0.900f, 0.985f, 1f);
         private static readonly Color RowIdle = new Color(0f, 0f, 0f, 0f);
-        private static readonly Color TextColor = new Color(0.10f, 0.11f, 0.16f, 1f);
-        private static readonly Color HintColor = new Color(0.44f, 0.45f, 0.52f, 1f);
 
         // ---- 状态 ----
         private static GameObject _root;
         private static RectTransform _content;
+        private static GameObject _rowTpl;
         private static readonly List<GameObject> _rows = new List<GameObject>();
         private static List<string> _names = new List<string>();
         private static int _hot = -1;
@@ -92,8 +91,12 @@ namespace AgentLoopBridge
         public static int HotIndex { get { return _hot; } }
 
         /// <summary>
-        /// 建树（幂等）。`anchor` = 输入框的 RectTransform，浮层锚在它**上方**。
+        /// 绑定（幂等）。`anchor` = 输入框的 RectTransform，浮层锚在它**上方**。
         /// `onPick` 在玩家选中一行时回调（参数 = 成员名）。
+        ///
+        /// 节点来源：`anchor.parent` 下的 `MentionPick`（预制件 `BG/Input/MentionPick`）。
+        /// 12-15 之前这里会 `new GameObject("MentionPick")` 现搭；现在只**绑定**，
+        /// 找不到时记一行日志并退出（不静默新建一棵与预制件无关的树）。
         ///
         /// 为什么挂在 `anchor.parent` 而不是 `anchor` 自己：浮层要盖在输入框**外面**
         /// （上方），挂成子节点会被父级的 `RectMask2D`（滚动区）或布局组裁掉。
@@ -104,58 +107,42 @@ namespace AgentLoopBridge
             _onPick = onPick;
             if (owner != null) _owner = owner;
             if (anchor == null) return;
-            // ★ 树还在、但**已经不可用**时必须重建（11-21 复核补）★
-            //   `_root != null` 不足以说明它还能用：Unity 的 `Destroy` 是**延迟**的
-            //   （帧末才真正销毁），而 IL2CPP 下被销毁的 UnityEngine.Object 与 `null`
-            //   比较为 true 但**访问成员会抛**或静默失效。窗口重建（`ResetContent` /
-            //   切 NPC / 关开窗）会把父节点整棵换掉，此时旧 `_root` 挂在一个已死的父上
-            //   ⇒ 浮层"看起来在、实际不显示"，而且没有任何报错。
-            //   判据用"父节点是否还是同一个" —— 那是"这棵树还在原来的位置"的直接证据。
-            bool reusable = _root != null && anchor.parent != null
-                            && _root.transform != null
-                            && _root.transform.parent == anchor.parent;
-            if (reusable) return;
-            if (_root != null) { try { UnityEngine.Object.Destroy(_root); } catch { } }
-            _root = null;
-            _content = null;
-            _rows.Clear();
             var parent = anchor.parent;
             if (parent == null) return;
+            var found = parent.Find("MentionPick");
+            if (found == null)
+            {
+                ModMain.P("[MentionPickPanel] 预制件缺 BG/Input/MentionPick → 候选浮层不可用");
+                return;
+            }
+            // ★ 树还在、但**已经不可用**时必须重绑（11-21 复核补）★
+            //   `_root != null` 不足以说明它还能用：Unity 的 `Destroy` 是**延迟**的，
+            //   窗口重建（`ResetContent` / 切 NPC / 关开窗）会把父节点整棵换掉，此时旧
+            //   `_root` 挂在一个已死的父上 ⇒ 浮层"看起来在、实际不显示"。
+            //   判据用"父节点是否还是同一个"，并且要求节点就是 anchor.parent 下这颗。
+            // 判据用 Unity 的 `==`（比较原生实例 ID）而不是 ReferenceEquals：
+            // IL2CPP 每次 `Find` 都可能返回新的托管包装器，引用相等不可靠。
+            bool reusable = _root == found.gameObject && _rowTpl != null;
+            if (reusable) return;
 
-            var root = UiKit.MakeRect("MentionPick", parent);
-            // 锚点/位置由 `Follow` 负责（它在建完树后立刻调一次，之后尺寸变化也调）。
-            // 这里只给一个"能跑起来"的初值：宽度由 `FitWidth` 定，高度由 ContentSizeFitter 撑。
-            root.anchorMin = new Vector2(0f, 0f);
-            root.anchorMax = new Vector2(0f, 0f);
-            root.pivot = new Vector2(0f, 0f);
-            root.sizeDelta = new Vector2(MinW, RowH);
-            root.gameObject.AddComponent<CanvasRenderer>();
-            var bg = root.gameObject.AddComponent<Image>();
-            bg.color = BgColor;
-            bg.raycastTarget = true;         // 浮层要吃射线：否则点候选会穿透到下面的聊天区
-
-            var vlg = root.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = Gap;
-            vlg.padding = new RectOffset(6, 6, (int)PadY, (int)PadY);
-            vlg.childControlWidth = true;
-            vlg.childControlHeight = true;
-            vlg.childForceExpandWidth = true;
-            vlg.childForceExpandHeight = false;
-
-            var csf = root.gameObject.AddComponent<ContentSizeFitter>();
-            csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-
-            _root = root.gameObject;
-            _content = root;
-            _root.SetActive(false);
+            ClearRows();          // 旧窗口/旧节点的克隆行一并清掉（已随宿主销毁时安全跳过）
+            _root = found.gameObject;
+            _content = UiRects.Of(found.transform);
+            var tplT = found.Find("Row");
+            _rowTpl = tplT != null ? tplT.gameObject : null;
+            if (_root.activeSelf) _root.SetActive(false);
+            if (_rowTpl != null)
+            {
+                if (_rowTpl.activeSelf) _rowTpl.SetActive(false);   // 模板永远隐藏
+            }
+            if (_content != null) _content.SetAsLastSibling();
             Follow(anchor);
         }
 
         /// <summary>把浮层重新贴到输入框上方（窗口尺寸/布局变化后调用）。
         ///
         /// ★ 用**锚点对齐**，不用 `rect.height` ★（11-21 复核改）
-        ///   输入框 `ChatInput` 是 stretch 锚定（`anchorMin=0, anchorMax=1`），它的
+        ///   输入框 `ChatInput` 是 stretch 锚定（`anchorMin.x=0, anchorMax.x=1`），它的
         ///   `anchoredPosition` 恒为 (0,0)，而 `rect.height` 只有在布局结算之后才是真值 ——
         ///   `EnsureBuilt` 那一帧往往还没结算，读到 0 ⇒ 浮层贴在输入框**中间**而不是上方。
         ///   改成"把浮层的底边锚到输入框的顶边"：这是纯锚点运算，与运行时尺寸无关，
@@ -168,7 +155,7 @@ namespace AgentLoopBridge
         public static void Follow(RectTransform anchor)
         {
             if (_root == null || anchor == null) return;
-            var rt = _root.GetComponent<RectTransform>();
+            var rt = UiRects.Of(_root.transform);
             if (rt == null) return;
             if (anchor.parent == null || rt.parent != anchor.parent) return;   // 不同父级：坐标系不可比
 
@@ -230,7 +217,7 @@ namespace AgentLoopBridge
         ///   所以"窗口关了"这件事必须能越过 owner 判据。
         ///
         /// 与 `Dispose()` 的区别：这里只隐藏 + 清候选，**不销毁树** ——
-        /// 同一个窗口再次打开时可以复用（省一次建树，也避免对象在下一帧被销毁的时序问题）。
+        /// 同一窗口再次打开时可以复用（省一次建树，也避免对象在下一帧被销毁的时序问题）。
         /// </summary>
         public static void HideForce()
         {
@@ -323,23 +310,23 @@ namespace AgentLoopBridge
             return true;
         }
 
-        /// <summary>销毁整棵树（窗口关闭时）。
+        /// <summary>收起并清空状态（窗口关闭 / presenter 销毁时）。
         ///
-        /// ★ 唯一**不看 owner** 的入口 ★：树是挂在某个窗口节点下的，窗口没了树就必须跟着走
+        /// ★ 唯一**不看 owner** 的入口 ★：树是挂在某个窗口节点下的，窗口没了浮层就必须跟着收
         ///   （否则残留下一个 raycastTarget=true 的浮层，吃掉聊天区点击且无日志）。
-        ///   所以这里只认"树在不在"，不认"谁建的"。`_owner` 一并清空，
-        ///   下一个建树的 presenter 会自然成为新所有者。
+        ///   12-15 起节点在预制件里、随窗口实例生灭 —— 这里只清引用 + 隐藏，不 Destroy 预制件节点。
         /// </summary>
         public static void Dispose()
         {
             try
             {
                 ClearRows();
-                if (_root != null) UnityEngine.Object.Destroy(_root);
+                if (_root != null) _root.SetActive(false);
             }
             catch { }
             _root = null;
             _content = null;
+            _rowTpl = null;
             _names = new List<string>();
             _hot = -1;
             _onPick = null;
@@ -386,33 +373,38 @@ namespace AgentLoopBridge
 
         private static void MakeRow(string name, int idx)
         {
-            var rowRt = UiKit.MakeRect("Row" + idx, _content);
-            var le = rowRt.gameObject.AddComponent<LayoutElement>();
-            le.minHeight = RowH;
-            le.preferredHeight = RowH;
+            if (_rowTpl == null || _content == null) return;
+            var rowGo = TemplateUtils.Instantiate(_rowTpl, _content);
+            if (rowGo == null) return;
+            rowGo.name = "Row" + idx;
+            var labelT = rowGo.transform.Find("Label");
+            var txt = labelT != null ? labelT.GetComponent<Text>() : null;
+            if (txt != null) txt.text = name ?? "";
 
-            rowRt.gameObject.AddComponent<CanvasRenderer>();
-            var bg = rowRt.gameObject.AddComponent<Image>();
-            bg.color = RowIdle;
-            bg.raycastTarget = true;
+            // 高亮交给代码改模板行的 Image 颜色（预制件里 Row 的 Button.transition = None）
+            var bg = rowGo.GetComponent<Image>();
+            if (bg != null) bg.color = RowIdle;
 
-            // 点击：用一个透明 Button 承接（比手写 IPointerClickHandler 少一个组件类型注册）。
             // ★ 必须走 `ClickUtils.Attach`，不能直接 `onClick.AddListener(lambda)` ★
             //   IL2CPP 下 `UnityAction` 是 Unhollower 生成的类而非 C# delegate，
             //   直接传 lambda 会 CS1660（本仓已踩过，见 ChatUiBuilder 里 ClickUtils 的注释）。
-            var btn = rowRt.gameObject.AddComponent<Button>();
-            btn.targetGraphic = bg;
-            btn.transition = Selectable.Transition.None;
-            ClickUtils.Attach(btn, () =>
+            var btn = rowGo.GetComponent<Button>();
+            if (btn != null)
             {
-                _hot = idx;
-                AcceptHot();
-            });
-
-            var txt = UiKit.MakeText("Label", rowRt, name, 15f, TextColor, TextAnchor.MiddleLeft);
-            UiKit.Stretch(txt.rectTransform, 10f, 0f, 8f, 0f);
-
-            _rows.Add(rowRt.gameObject);
+                ClickUtils.Attach(btn, () =>
+                {
+                    _hot = idx;
+                    AcceptHot();
+                });
+            }
+            if (rowGo.GetComponent<LayoutElement>() == null)
+            {
+                // 模板自带 LayoutElement；缺了也补上（保证行高 34）
+                var le = rowGo.AddComponent<LayoutElement>();
+                le.minHeight = RowH;
+                le.preferredHeight = RowH;
+            }
+            _rows.Add(rowGo);
         }
 
         private static void RepaintHot()
@@ -429,7 +421,13 @@ namespace AgentLoopBridge
         {
             for (int i = 0; i < _rows.Count; i++)
             {
-                try { if (_rows[i] != null) UnityEngine.Object.Destroy(_rows[i]); } catch { }
+                try
+                {
+                    if (_rows[i] == null) continue;
+                    _rows[i].transform.SetParent(null, false);
+                    UnityEngine.Object.Destroy(_rows[i]);
+                }
+                catch { }
             }
             _rows.Clear();
         }

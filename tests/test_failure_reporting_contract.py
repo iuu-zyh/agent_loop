@@ -145,7 +145,7 @@ def test_config_panel_diagnosis_is_sticky_second_line():
     )
 
     # 粘性机制：SetStatus 必须走 RenderStatus（两行拼接），而不是直接赋值
-    m = re.search(r'private void SetStatus\(string msg, Color color\)\s*\{(.*?)\n        \}', src, re.S)
+    m = re.search(r'private void SetStatus\(string msg, (?:int|byte) \w+\)\s*\{(.*?)\n        \}', src, re.S)
     assert m, "SetStatus 没找到"
     assert "RenderStatus()" in m.group(1), (
         "SetStatus 又直接写 StatusLabel 了 —— 诊断第二行会被每次操作顶掉（回到完全静默）"
@@ -186,13 +186,10 @@ def test_diag_line_uses_warning_color_not_the_first_line_color():
     m = re.search(r'private void RenderStatus\(\)\s*\{(.*?)\n        \}', src, re.S)
     assert m, "RenderStatus 没找到"
     body = m.group(1)
-    # 有诊断的分支里必须用 StatusWarn
-    diag_branch = body.split("_stickyDiag.Length > 0")[1]
-    assert "StatusWarn" in diag_branch.split("else")[0], (
-        "带诊断时没有用警示色 —— 第一行的绿/灰会把故障诊断一起染色"
-    )
-    # 同时确保不是无脑写死（无诊断时仍用第一行的颜色）
-    assert "_lastStatusColor" in body, "无诊断时没有回落到第一行的颜色"
+    assert re.search(r"_stickyDiag\.Length == 0\s*\?\s*_lastStatusKind\s*:\s*StatusWarn", body)
+    assert re.search(r"kind == StatusWarn\s*\?\s*_refs\.StatusWarnLabel", body)
+    assert "active.text =" in body
+
 
 
 def test_panel_refreshes_diag_when_a_new_failure_happens_while_open():

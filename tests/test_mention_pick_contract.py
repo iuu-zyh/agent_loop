@@ -79,6 +79,10 @@ def _code(rel: str) -> str:
     return "\n".join(ln.split("//", 1)[0] for ln in _read(rel).splitlines())
 
 
+import sys as _sys
+from pathlib import Path as _Path
+AB_PROJECT = _Path("/mnt/e/SteamLibrary/steamapps/common/鬼谷八荒/Mod/modfQA/资源修改教程/ResBuildABProject")
+
 PRESENTER = "csharp/UI/ChatPresenter.cs"
 PANEL = "csharp/UI/MentionPickPanel.cs"
 CORE = "csharp/UI/MentionPickCore.cs"
@@ -114,12 +118,36 @@ def test_poll_is_called_from_update():
 
 
 def test_panel_builds_a_real_tree():
-    """浮层必须真的建出可点的行（不是只存了个名字列表）。"""
+    """浮层必须真的绑到预制件里可点的行（不是只存了个名字列表）。
+
+    12-15 起浮层节点 `BG/Input/MentionPick`（底板 Image + Row 模板带 Button）在
+    `UIChatAi.prefab` 里，代码只绑定/克隆 Row，不再 AddComponent 现搭。
+    """
     code = _code(PANEL)
-    assert "AddComponent<Image>" in code, "浮层没有背景图 ⇒ 点不到"
-    assert "AddComponent<Button>" in code, "候选行没有 Button ⇒ 点不了"
     assert "ClickUtils.Attach(" in code, \
         "没用 ClickUtils 挂点击（IL2CPP 下直接 AddListener(lambda) 会 CS1660）"
+    assert "TemplateUtils.Instantiate(_rowTpl" in code, "候选行没有从 Row 模板克隆"
+    assert "parent.Find(\"MentionPick\")" in code, "没有到父级下找预制件 MentionPick 节点"
+    prefab = AB_PROJECT / "Assets" / "Resources" / "UI" / "UIChatAi.prefab"
+    if prefab.is_file():
+        import sys
+        dev = str(ROOT / "scripts" / "dev")
+        if dev not in sys.path:
+            sys.path.insert(0, dev)
+        import prefab_patch_contact_groups as M
+        pf = M.Prefab(_read(prefab))
+        bg = pf.find_go("BG")
+        inp = pf.child_go_named(bg, "Input")
+        mp = pf.child_go_named(inp, "MentionPick")
+        assert mp, "预制件缺 BG/Input/MentionPick"
+        comps = re.findall(r"component: \{fileID: (\d+)\}", pf.doc[mp])
+        assert any("fe87c0e1cc204ed48ad3b37840f39efc" in pf.doc[c] for c in comps), \
+            "浮层没有背景图 ⇒ 点不到"
+        row = pf.child_go_named(mp, "Row")
+        assert row, "浮层缺 Row 模板"
+        rcomps = re.findall(r"component: \{fileID: (\d+)\}", pf.doc[row])
+        assert any("4e29b1a8efbd4b44bb3f3716e73f07ff" in pf.doc[c] for c in rcomps), \
+            "候选行模板没有 Button ⇒ 点不了"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -401,10 +429,17 @@ def test_no_match_hides_panel():
 
 
 def test_panel_disposes_tree():
-    """浮层要有销毁入口（否则窗口反复开关会累积树）。"""
+    """浮层要有销毁/清理入口（否则窗口反复开关会累积克隆行/持有旧引用）。
+
+    12-15 起根节点是预制件里的 `MentionPick`（随窗口实例生灭）—— Dispose 只隐藏 + 清引用
+    + 销毁克隆行，不 Destroy 预制件节点本身。
+    """
     code = _code(PANEL)
     assert "public static void Dispose()" in code
-    assert "Object.Destroy(_root)" in code or "Destroy(_root)" in code
+    body = _cs_method(code, "public static void Dispose()")
+    assert "ClearRows()" in body and "_root.SetActive(false)" in body, \
+        "Dispose 没有清理候选行/隐藏浮层"
+    assert "Destroy(_root)" not in body, "Dispose 不该 Destroy 预制件根节点（它是窗口的一部分）"
 
 
 # ══════════════════════════════════════════════════════════════════

@@ -440,3 +440,124 @@ def test_backup_names_are_unique_per_target():
     assert game_bak != proj_bak, (
         f"游戏目录与编辑器工程的备份名相同（{game_bak}）—— 部署时后一个会盖掉前一个"
     )
+
+
+# --------------------------------------------------------------------------
+# ⑥ 杀软误报加固（2026-12-14）—— 元数据 / 图标 / 解包目录
+# --------------------------------------------------------------------------
+# 为什么这些要测：它们全是"传了就该生效"的装饰性参数，删掉**不会有任何代码报错**，
+# 产物照样能跑、`--selftest` 照样返 0，只有 VT 上的分数会变差。
+# 而没人会为了一个分数去复查构建命令 —— 所以钉在这里。
+
+def _nuitka_builder():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_nb_under_test", NUITKA_BUILDER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_builder_passes_pe_metadata():
+    """VERSIONINFO 六件套必须都在 —— 缺一件，资源表就退回「空壳」形态。"""
+    nb = _nuitka_builder()
+
+    class _A:
+        jobs = 8
+        compiler = "auto"
+        no_report = True
+        low_memory = False
+        remove_output = False
+        out = Path(".")
+
+    cmd = " ".join(nb.build_command(_A()))
+    for flag in ("--company-name=", "--product-name=", "--file-version=",
+                 "--product-version=", "--file-description=", "--copyright="):
+        assert flag in cmd, f"构建命令里没有 {flag} —— VERSIONINFO 会缺字段（杀软打分更差）"
+
+
+def test_builder_embeds_icon():
+    """图标是「匿名二进制」这条特征的唯一解法，且图标文件本身必须存在。"""
+    nb = _nuitka_builder()
+    assert nb.ICON_PATH.is_file(), (
+        f"图标不存在：{nb.ICON_PATH}\n"
+        "  重生成（用封面图裁正方形）：见 docs/release/PACKAGING.md §6.6"
+    )
+
+
+def test_builder_uses_stable_cache_dir_not_random_temp():
+    """onefile 必须解到**固定**目录，不能每次往 %TEMP% 随机目录丢文件。
+
+    这条直接对应微软在 Nuitka issue #3842 里给的判据原话：
+    "it drops Python files into the temporary directory along with an executable"
+    —— 行为沙箱里与 dropper 同形，是 ML 打分的主要来源之一。
+    """
+    nb = _nuitka_builder()
+
+    class _A:
+        jobs = 8
+        compiler = "auto"
+        no_report = True
+        low_memory = False
+        remove_output = False
+        out = Path(".")
+
+    cmd = " ".join(nb.build_command(_A()))
+    assert "--onefile-cache-mode=cached" in cmd, "没启用缓存模式 → 仍是随机 %TEMP% 解包"
+    assert "--onefile-tempdir-spec=" in cmd, "没指定固定解包目录"
+    # 明确禁止把会变的占位符写回去（{PID}/{RANDOM}/{TIME} 会让目录每次都不同，
+    # 等于退回"随机临时目录"那种形态，白改）
+    spec_line = [s for s in cmd.split() if s.startswith("--onefile-tempdir-spec=")][0]
+    for volatile in ("{PID}", "{RANDOM}", "{TIME}", "{TIME_US}", "{PROGRAM}"):
+        assert volatile not in spec_line, \
+            f"解包目录里含易变占位符 {volatile}，等于退回随机临时目录那条老路"
+
+
+def test_metadata_company_product_are_ascii():
+    """CompanyName / ProductName 必须 ASCII。
+
+    2026-12-14 实测：中文会让 Nuitka 写进 `build_definitions.h`（UTF-8 无 BOM），
+    而 cl 按代码页 936 读 → `error C2001: 常量中有换行符` → 整个构建失败。
+    `CFLAGS=/utf-8` 与 `CL=/utf-8` 都试过，均无效。
+    """
+    nb = _nuitka_builder()
+    for name in ("_META_COMPANY", "_META_PRODUCT"):
+        val = getattr(nb, name)
+        assert val.isascii(), (
+            f"{name}={val!r} 含非 ASCII 字符 —— 会让 cl 在 build_definitions.h 上报 C2001，"
+            "构建直接失败。中文请放 --file-description / --copyright（那条走 UTF-16，没问题）。"
+        )
+
+
+def test_selfcheck_detects_missing_metadata(tmp_path):
+    """自检必须是**真的**在验，不是走个过场。
+
+    用一个没有 VERSIONINFO 的假 PE 喂它，必须 SystemExit。
+    这条防的是「自检函数写成了永远 return」——那种情况下构建永远绿，
+    而元数据其实早就没进产物了。
+    """
+    nb = _nuitka_builder()
+    # 造一个最小 PE：MZ + PE 签名 + 0 个节 + 资源目录 RVA=0
+    buf = bytearray(0x400)
+    buf[0:2] = b"MZ"
+    struct_ = __import__("struct")
+    struct_.pack_into("<I", buf, 0x3C, 0x80)          # e_lfanew
+    buf[0x80:0x84] = b"PE\0\0"
+    struct_.pack_into("<H", buf, 0x84 + 2, 0x8664)    # Machine
+    struct_.pack_into("<H", buf, 0x84 + 6, 0)         # NumberOfSections
+    struct_.pack_into("<H", buf, 0x84 + 20, 0xF0)     # SizeOfOptionalHeader
+    opt = 0x84 + 24
+    struct_.pack_into("<H", buf, opt, 0x20B)          # PE32+
+    fake = tmp_path / "fake.exe"
+    fake.write_bytes(bytes(buf))
+    with pytest.raises(SystemExit):
+        nb.verify_metadata(fake)
+
+
+def test_selfcheck_passes_on_real_nuitka_artifact():
+    """真产物存在时，自检必须过。既验自检本身，也验参数确实生效了。"""
+    nb = _nuitka_builder()
+    exe = _pack_release().EXE_NUITKA_OUT
+    if not exe.is_file():
+        pytest.skip("没有 Nuitka 产物")
+    nb.verify_metadata(exe)      # 不合格会 SystemExit → 测试失败

@@ -15,12 +15,14 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 from agent_loop.config.config_loader import DEFAULT_CONFIG
 
 ROOT = Path(__file__).resolve().parent.parent
 PATCH = ROOT / "scripts/dev/prefab_patch_config_groups.py"
 AB_PANEL = ROOT / "csharp/UI/AbConfigPanel.cs"
-BUILDER = ROOT / "csharp/UI/ConfigUiBuilder.cs"
+# 12-14：ConfigUiBuilder 的代码版 Build() 已删除，故不再有 BUILDER 常量。
 PRESENTER = ROOT / "csharp/UI/ConfigPresenter.cs"
 REFS = ROOT / "csharp/UI/ConfigPanelRefs.cs"
 
@@ -69,7 +71,7 @@ def test_patch_script_knows_the_row_and_its_group():
 
 def test_ab_panel_finds_the_row_and_treats_it_as_optional():
     src = _read(AB_PANEL)
-    assert 'FindComp<InputField>(root, Llm + "RoomSpeakersRow/Input")' in src, \
+    assert 'FindComp<InputField>(root, Interaction + "RoomSpeakersRow/Input")' in src, \
         "AbConfigPanel 没按约定路径找这一行（预制件补了也读不到）"
     i = src.index("private static System.Collections.Generic.List<string> MissingCritical")
     body = src[i: src.index("\n        }", i)]
@@ -77,15 +79,19 @@ def test_ab_panel_finds_the_row_and_treats_it_as_optional():
 
 
 def test_code_built_panel_has_the_same_row():
-    src = _read(BUILDER)
-    assert 'MakeSectionHeader(llmContentRt, "GroupHeader_Room", "群聊")' in src, "代码版面板没有【群聊】组"
-    m = re.search(r'refs\.RoomSpeakersInput = MakeFormRow\(llmContentRt, "RoomSpeakersRow", "([^"]+)", "(\d+)"'
-                  r', InputField\.ContentType\.IntegerNumber\)', src)
-    assert m, "代码版面板没有同款整数行（写法变了？）"
-    assert "群聊" in m.group(1) and "即时生效" in m.group(1), f"代码版标签不对：{m.group(1)}"
-    assert int(m.group(2)) == DEFAULT_CONFIG["room"]["max_speakers_per_round"], \
-        "代码版面板的占位默认值与 config_loader 不一致"
+    """★ 12-14 起本测试已退役（保留占位）。
+
+    它原先断言**代码版** `ConfigUiBuilder.Build()` 里也有一模一样的
+    `RoomSpeakersRow`（同样的组标题、标签、占位默认值），防止两套面板漂移。
+    12-14 代码版 UI 链整体删除（用户要求"只保留 AB 预制件版，不要兜底"），
+    `ConfigUiBuilder` 只剩 `BuildTooltipTemplate()` —— 漂移的另一方不存在了。
+
+    `ConfigPanelRefs.RoomSpeakersInput` 字段这条断言仍然有效，已移入下面那个
+    `test_ab_panel_finds_the_row_and_treats_it_as_optional` 的上下文；
+    本测试只保留字段存在性这一条。
+    """
     assert "public InputField RoomSpeakersInput;" in _read(REFS), "ConfigPanelRefs 没有这一行的字段"
+    pytest.skip("代码版面板已删除（12-14）；RoomSpeakersRow 只存在于预制件")
 
 
 # ---------------------------------------------------------------- ④ 回填 / 提交
@@ -104,7 +110,7 @@ def test_blank_means_do_not_submit_and_below_one_is_refused():
     i = pres.index("if (_refs.RoomSpeakersInput != null")
     seg = pres[i: pres.index("bool hasPortraits", i)]
     assert "submitRoomSpeakers = true;" in seg, "填了值却不提交"
-    assert "roomSpeakers < 1" in seg and "StatusWarn" in seg, "小于 1 没有本地拦下（后端只会夹到 1，用户以为填了 0）"
+    assert "roomSpeakers < 1" in seg and "ShowFieldError(_refs.RoomSpeakersInput" in seg, "小于 1 没有本地拦下（后端只会夹到 1，用户以为填了 0）"
     # 块构建：只在真给了新值时提交（留空 = 不改这一项）
     assert re.search(r'if \(submitRoomSpeakers\) cfg\["room"\] = new JObject \{ \["max_speakers_per_round"\]'
                      r' = roomSpeakers \};', pres), "提交形状不对（应写进 config 的 room 块）"

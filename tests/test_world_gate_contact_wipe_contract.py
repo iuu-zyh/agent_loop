@@ -337,7 +337,9 @@ def test_show_skips_doomed_pull_when_identity_is_unavailable():
 
     只是白等 8s 超时，还让日志看起来像"拉过一次但没朋友"（掩盖真实原因）。
     """
-    body = _body(PRESENTER_SRC, "public void Show()")
+    assert "_openRefreshFrame = Time.frameCount + 1;" in _body(PRESENTER_SRC, "public void Show()")
+    assert "RefreshAfterOpen();" in _body(PRESENTER_SRC, "private void Update()")
+    body = _body(PRESENTER_SRC, "private void RefreshAfterOpen()")
     assert "ModMain.WorldIdentityAvailable" in body, (
         "Show() 没有按「身份是否可取」决定要不要拉名单 —— 会发注定为空的请求"
     )
@@ -348,7 +350,7 @@ def test_show_skips_doomed_pull_when_identity_is_unavailable():
 
 def test_skipped_pull_is_not_silent():
     """跳过拉取必须留一行日志 —— 否则排障时只看到"名单没更新"，不知为何。"""
-    body = _body(PRESENTER_SRC, "public void Show()")
+    body = _body(PRESENTER_SRC, "private void RefreshAfterOpen()")
     tail = body[body.index("ModMain.WorldIdentityAvailable"):]
     assert "ModMain.P(" in tail, (
         "跳过拉取没有日志（本工程反复栽在「静默跳过」上：头像泵、面板闸门都是这个形态）"

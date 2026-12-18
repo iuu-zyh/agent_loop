@@ -50,7 +50,7 @@ def test_theme_values_pinned():
 
 def test_dark_builders_reference_theme_not_own_literals():
     """两个深色 builder 里这六个语义色的定义必须是 `= Theme.DarkX;`。"""
-    for fname in ("ChatUiBuilder.cs", "ConfigUiBuilder.cs"):
+    for fname in ("ChatUiBuilder.cs",):
         src = _read(fname)
         for local, member in SHARED.items():
             m = re.search(
@@ -62,12 +62,12 @@ def test_dark_builders_reference_theme_not_own_literals():
                 f"{fname} 的 {local} 又自带字面量了（回到各抄一份 = 漂移前夜）：{rhs}"
 
 
-def test_contact_light_theme_stays_own_by_design():
-    """通讯录白主题是刻意设计（对标参考图），不许被"统一"顺手收编。"""
-    src = _read("ContactUiBuilder.cs")
-    assert "PageBg = new Color(0.961f, 0.969f, 0.973f, 1f)" in src, \
-        "通讯录浅色页底被改走了深色主题——白主题是设计意图，不是漂移"
-    assert "Theme.DarkPanelBg" not in src
+def test_contact_theme_is_authored_not_injected():
+    """通讯录仍使用自己的预制件主题，不从 C# 引入深色主题或替换字体。"""
+    src = _read("ContactRelationRefs.cs")
+    assert "Theme." not in src
+    assert ".font =" not in src and ".color =" not in src
+    assert 'bg.Find("ContactRelations")' in src
 
 
 #: 宣纸浅色主题的七个值（10-23 须知面板立的第二套）。口径 = docs/release/ui-skin-prompts.md §2。
@@ -99,8 +99,11 @@ def test_paper_and_dark_coexist_deliberately():
     """
     src = _read("Theme.cs")
     assert "DarkPanelBg" in src and "PaperPageBg" in src, "两套主题必须并存"
+    # 卡片生成已拆到 NoticeCards.cs（12-15 预制件化 + 预览共用），两处一起看
     panel = (ROOT / "csharp" / "UI" / "NoticePanel.cs").read_text(encoding="utf-8")
-    assert "Theme.PaperPageBg" in panel or "Theme.PaperCardBg" in panel, \
+    cards = (ROOT / "csharp" / "UI" / "NoticeCards.cs").read_text(encoding="utf-8")
+    assert ("Theme.PaperPageBg" in panel or "Theme.PaperCardBg" in panel
+            or "Theme.PaperPageBg" in cards or "Theme.PaperCardBg" in cards), \
         "须知面板没有用宣纸主题"
-    assert "Theme.DarkPanelBg" not in panel, \
+    assert "Theme.DarkPanelBg" not in panel and "Theme.DarkPanelBg" not in cards, \
         "须知面板混进了深色主题（两套色混用会让「纸底深卡」像贴错了图）"

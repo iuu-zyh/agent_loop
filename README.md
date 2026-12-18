@@ -73,7 +73,7 @@
 …\鬼谷八荒\ModExportData\Mod_Jgmg5L\ModCode\dll\MOD_Jgmg5L.dll
 ```
 
-装完启动游戏、读取任意存档进入世界即可。**不需要安装 Python，不需要 pip。** Python 侧的程序（`ModAssets\AgentLoopServer.exe`）由 MOD 自己拉起，你不用手动启动它。
+装完启动游戏、读取任意存档进入世界即可。**不需要安装 Python，不需要 pip。** Python 侧的程序（`ModAssets\AgentLoop\AgentLoopServer.exe`）由 MOD 自己拉起，你不用手动启动它。
 
 MOD 目录里哪些能动、哪些别动：
 
@@ -83,7 +83,7 @@ MOD 目录里哪些能动、哪些别动：
 | `%USERPROFILE%\.agent_loop\config.json` | **可以改**：配置（API Key 就填在这里，MOD 更新不覆盖） |
 | `%USERPROFILE%\.agent_loop\prompts\` | **可以改**：提示词、角色卡、自建人设（MOD 更新不覆盖） |
 | `%USERPROFILE%\.agent_loop\logs\` | 运行日志，出问题时看这里 |
-| `ModAssets\AgentLoopServer.exe` | 别动：Python 侧程序本体 |
+| `ModAssets\AgentLoop\AgentLoopServer.exe` | 别动：目录版服务入口。保留同目录里的依赖文件，不要只移动 EXE |
 | `ModCode\`、`ModRes\`、`ModExcel\` | 别动：MOD 的代码与资源 |
 
 > 创意工坊更新只同步 MOD 目录。你的配置、提示词、自建人设、窗口位置、公告已读状态都在

@@ -146,8 +146,8 @@ MUTATIONS = [
     (
         "⑭ 面板挂到根 Canvas（坐标基准错，位置整个偏掉）",
         WIN,
-        "ToolPanel.Build(_r.Window, () => ToolsClicked?.Invoke());",
-        "ToolPanel.Build(_r.Root.GetComponent<RectTransform>(), () => ToolsClicked?.Invoke());",
+        "ToolPanel.Bind(_r, () => ToolsClicked?.Invoke());",
+        "ToolPanel.Bind(new ChatWindowRefs { Root = _r.Root }, () => ToolsClicked?.Invoke());",
         "test_panel_is_parented_to_bg_not_root_canvas",
     ),
     (
@@ -158,10 +158,10 @@ MUTATIONS = [
         "test_ab_panel_actually_fills_the_bg_field",
     ),
     (
-        "⑯ 工具钮改成新建而不是克隆（样式与隔壁不一致）",
+        "⑯ 工具钮/面板又在运行期现搭而不是用预制件（样式与隔壁不一致）",
         PANEL,
-        '                var src = bg.Find("ConfigBtn");',
-        '                var src = (Transform)null;',
+        '                _root = refs.ToolPanel;',
+        '                _root = new GameObject("ToolSidePanel");',
         "test_tool_button_is_cloned_not_invented",
     ),
     (
@@ -309,16 +309,16 @@ MUTATIONS = [
     ),
     (
         "㊱ 滚动区透明层 alpha 写成 0（被剔除，滚轮进不来）",
-        PANEL,
-        "hit.color = new Color(0f, 0f, 0f, 1f / 255f);",
-        "hit.color = new Color(0f, 0f, 0f, 0f);",
+        ROOT / "scripts/dev/prefab_patch_chat_components.py",
+        'SCROLL_HIT = "{r: 0, g: 0, b: 0, a: 0.003921569}"',
+        'SCROLL_HIT = "{r: 0, g: 0, b: 0, a: 0}"',
         "test_panel_scroll_area_has_a_raycast_target",
     ),
     (
         "㊲ 滚动区不吃射线（能开、节点全 True、就是滚不动）",
-        PANEL,
-        "            hit.raycastTarget = true;",
-        "            hit.raycastTarget = false;",
+        ROOT / "scripts/dev/prefab_patch_chat_components.py",
+        '    pf.set_field(simg, "m_RaycastTarget", "1")',
+        '    pf.set_field(simg, "m_RaycastTarget", "0")',
         "test_panel_scroll_area_has_a_raycast_target",
     ),
     (
@@ -338,8 +338,8 @@ MUTATIONS = [
     (
         "㊵ ChatWindow 不发事件（顶栏钮点了没反应）",
         WIN,
-        "ToolPanel.Build(_r.Window, () => ToolsClicked?.Invoke());",
-        "ToolPanel.Build(_r.Window, null);",
+        "ToolPanel.Bind(_r, () => ToolsClicked?.Invoke());",
+        "ToolPanel.Bind(_r, null);",
         "test_window_exposes_the_event_and_wires_it",
     ),
     (

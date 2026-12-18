@@ -1,7 +1,7 @@
 /// <summary>
 /// 悬停气泡引擎（纯 Unity 视图件，不依赖主工程类型）。
 ///
-/// 用法：_tip = HoverTip.Ensure(host, canvasRoot, prefabTemplateOrNull);
+/// 用法：_tip = HoverTip.Ensure(host, canvasRoot, prefabTemplate);
 ///       _tip.Register(rect, "说明文字"); —— 登记若干悬停区（整行/控件父节点）
 ///       _tip.Clear();                    —— 登记整体失效（列表重建时），随后重新 Register
 ///       _tip.ResetHover();               —— 只藏气泡不清登记（切 Tab 等）
@@ -15,7 +15,7 @@
 ///       定位锚点另需 = 画布 pivot（见 Show）。
 /// IL2CPP 下比 IPointerEnter 接口注入——需 InterfaceImplementation 注册、失败静默——稳得多。
 /// 行为：悬停 0.3s 浮出（防扫过闪烁）→ 跟随鼠标右下 → 贴右/下缘自动翻转 → 移出/区域隐藏即收起。
-/// 气泡本体：预制体模板（BG/Tooltip）优先，缺失时经 ConfigUiBuilder.BuildTooltipTemplate 现造。
+/// 气泡本体来自预制件 Tooltip；缺失时不显示，不运行期重建。
 /// IL2CPP：AddComponent 前需 RegisterTypeInIl2Cpp&lt;HoverTip&gt;()（ModMain 负责）。
 /// </summary>
 using System;
@@ -38,8 +38,9 @@ namespace AgentLoopBridge
         /// （无对象池），放在每帧循环里就是十几条 × 60fps 的小对象分配（复核修）。</summary>
         private struct Entry { public RectTransform Rect; public GameObject Go; public string Text; }
 
+        private float _tipWidth, _tipMinHeight, _tipContentPadding;
         private readonly List<Entry> _entries = new List<Entry>();
-        private GameObject _tip;          // 气泡实例（预制体模板或运行时现造）
+        private GameObject _tip;          // 绑定预制件气泡实例
         private Text _tipText;
         private RectTransform _canvasRt;  // 定位参考系（面板 Canvas 根）
         private Canvas _canvas;           // 定位画布（解析相机用）
@@ -53,7 +54,6 @@ namespace AgentLoopBridge
         private bool _loggedEntries;      // 登记总数只报一次（重建后重报）
         private bool _loggedShowFail;     // 浮出失败只记一行
         private const float TipDelay = 0.3f;   // 悬停 0.3s 才浮出，防扫过列表闪烁
-        private const float TipWidth = 260f;
 
         /// <summary>诊断日志：预览工程不编 ModMain（见文件头 #if MELONLOADER 同规约）</summary>
         private static void Diag(string msg)
@@ -64,10 +64,11 @@ namespace AgentLoopBridge
         }
 
         /// <summary>取/建宿主上的 HoverTip 并完成气泡装配。canvasRoot=定位参考（面板 Canvas 根）；
-        /// prefabTemplate=预制体里的气泡模板（BG/Tooltip），null 则代码现造。</summary>
+        /// prefabTemplate=预制体里的气泡模板（Tooltip）；缺失时关闭提示。</summary>
         public static HoverTip Ensure(Component host, GameObject canvasRoot, GameObject prefabTemplate)
         {
-            var h = host != null ? (host.GetComponent<HoverTip>() ?? host.gameObject.AddComponent<HoverTip>()) : null;
+            if (host == null || prefabTemplate == null) return null;
+            var h = host.GetComponent<HoverTip>() ?? host.gameObject.AddComponent<HoverTip>();
             if (h == null) return null;
             h.Setup(canvasRoot, prefabTemplate);
             return h;
@@ -77,17 +78,16 @@ namespace AgentLoopBridge
         {
             if (_tip != null || canvasRoot == null) return;
             var go = prefabTemplate;
-            string src = go != null ? "预制体模板" : "代码现造";
-            if (go == null) go = ConfigUiBuilder.BuildTooltipTemplate(canvasRoot.transform);
-            if (go == null) { Diag("装配失败：气泡模板既无预制体节点、现造也返回 null"); return; }
-            // 统一挂到 Canvas 根下，定位按屏幕坐标换算（预制体里模板挂在 BG 下也无所谓）
-            if (go.transform.parent != canvasRoot.transform)
-                go.transform.SetParent(canvasRoot.transform, false);
+            if (go == null || go.transform.parent != canvasRoot.transform) return;
             _tip = go;
             var txtTr = go.transform.Find("TooltipText");
-            _tipText = txtTr != null ? txtTr.GetComponent<Text>() : go.GetComponentInChildren<Text>(true);
+            _tipText = txtTr != null ? txtTr.GetComponent<Text>() : null;
             var rt = go.GetComponent<RectTransform>();
-            if (rt != null) rt.pivot = new Vector2(0f, 1f);   // 以左上角为定位锚
+            if (rt == null || _tipText == null) return;
+            _tipWidth = rt.sizeDelta.x;
+            _tipMinHeight = rt.sizeDelta.y;
+            var body = _tipText.rectTransform;
+            _tipContentPadding = body.offsetMin.y - body.offsetMax.y;
             go.SetActive(false);
             // 事故① 旧写法 `canvasRoot.transform as RectTransform` 在本环境**静默返回 null**
             // （IL2CPP 铁律，见 UiRects 注释）→ `_canvasRt` 恒 null → `Update()` 第一行就 return →
@@ -97,7 +97,7 @@ namespace AgentLoopBridge
             _canvas = null; _cam = null; _camReady = false;   // 画布/相机改为运行期解析（见 ResolveCamera）
             ResolveCamera();
             // 成功路径也要留痕：装配信息一行给出「有没有气泡、能不能定位」的全部判据
-            Diag("装配：模板=" + src + " 文本=" + (_tipText != null ? "有" : "**无**")
+            Diag("装配：预制件模板，文本=" + (_tipText != null ? "有" : "**无**")
                  + " 画布=" + _camNote + " 宿主=" + canvasRoot.name);
         }
 
@@ -235,17 +235,17 @@ namespace AgentLoopBridge
             // 半个画面，从屏幕外定位 = 等于「没有气泡」（与相机传错的症状一模一样，且同样静默）。
             rt.anchorMin = _canvasRt.pivot;
             rt.anchorMax = _canvasRt.pivot;
-            rt.sizeDelta = new Vector2(TipWidth, Mathf.Max(30f, _tipText.preferredHeight + 16f));
+            rt.sizeDelta = new Vector2(_tipWidth, Mathf.Max(_tipMinHeight, _tipText.preferredHeight + _tipContentPadding));
             if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(_canvasRt, mousePos, _cam, out var lp))
                 return;
             // 默认挂鼠标右下；贴右缘翻左侧、贴下缘翻上方，再夹进画布
             var rect = _canvasRt.rect;
             float h = rt.rect.height;
             float offX = 18f, offY = -18f;
-            if (lp.x + offX + TipWidth > rect.xMax - 2f) offX = -(TipWidth + 18f);
+            if (lp.x + offX + _tipWidth > rect.xMax - 2f) offX = -(_tipWidth + 18f);
             if (lp.y + offY - h < rect.yMin + 2f) offY = 18f;
             lp += new Vector2(offX, offY);
-            lp.x = Mathf.Clamp(lp.x, rect.xMin + 2f, rect.xMax - TipWidth - 2f);
+            lp.x = Mathf.Clamp(lp.x, rect.xMin + 2f, rect.xMax - _tipWidth - 2f);
             lp.y = Mathf.Clamp(lp.y, rect.yMin + 2f, rect.yMax - h - 2f);
             rt.anchoredPosition = lp;
             _tip.transform.SetAsLastSibling();   // 盖在最上层

@@ -20,11 +20,7 @@ namespace AgentLoopBridge
         /// <summary>「群聊」页（P3 新增）。**可选节点**：旧 `.ab` 里没有它，
         /// 缺失时只少一个入口，不拒绝装配（见 AbContactPanel.MissingOptional）。</summary>
         public GameObject TabGroupButton;
-        /// <summary>「临时」页（10-24 新增）：只放"说过话、但既不是好友也不是社交关系"的人。
-        ///
-        /// **运行时克隆**（`ContactUiBuilder.BuildTabPill`），**不在预制件里** —— 与行内 ✕ / 时间
-        /// 标签同一条路线，好处是旧 `.ab` 也能用（不必重打 AB）。装配时若克隆失败则本页整页
-        /// 不出现（`AbContactPanel` 走 `MissingOptional` 那套"少一个入口"的降级，不拒绝装配）。</summary>
+        /// <summary>实际预制件中的「临时」页。</summary>
         public GameObject TabTempButton;
 
         // 顶栏搜索图标 + 展开层

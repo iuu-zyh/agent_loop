@@ -471,19 +471,30 @@ namespace AgentLoopBridge
                 var btn = _r.SendButton.GetComponent<Button>();
                 if (btn != null) ClickUtils.Attach(btn, () => SubmitRequested?.Invoke());
             }
-            // 右侧「可做的事」侧边栏 + 顶栏那颗「工具」钮：**运行时建/克隆**，不碰预制体。
-            // 在这里搭（而不是 Presenter 里）是因为两者都挂在 BG 下、都需要 `_r.Window` 这个坐标基准，
-            // 且必须在 `Close()`（Init 末行）之前建好，否则首次开窗时树还不存在。
-            // 缺 BG（`_r.Window == null`）时 `Build` 自己记一行日志并放弃，不影响其它功能。
-            ToolPanel.Build(_r.Window, () => ToolsClicked?.Invoke());
-            // 左侧「修改压缩纪要」面板（10-31）：与工具侧边栏同一套做法 —— 运行时搭树、不碰预制体；
-            // 输入框**克隆** `_r.ChatInput` 拿到同一套字体/底图/光标色（`ToolPanel` 克隆 ConfigBtn 同理）。
-            CompactEditPanel.Build(_r.Window, _r.ChatInput, t => SummaryEditSubmitted?.Invoke(t));
+            // 右侧「可做的事」侧边栏 + 顶栏「工具」钮（12-15 迁入 UIChatAi.prefab）：
+            // 这里只把预制件节点与逻辑绑起来（不再现搭树/克隆按钮）。缺 BG 或节点缺失时
+            // 各 Bind 自己记一行日志并放弃，不影响其它功能。
+            ChatTemplates.Bind(_r);
+            ToolPanel.Bind(_r, () => ToolsClicked?.Invoke());
+            // 左侧「修改压缩纪要」面板（10-31；12-15 迁入预制件）：文本域/发送钮全在预制件里
+            CompactEditPanel.Bind(_r, t => SummaryEditSubmitted?.Invoke(t));
             if (_r.Window != null && !ToolPanel.HasPanel)
-                ModMain.P("[ChatWindow] ★工具侧边栏未能建起（BG 存在但建树失败）→ 顶栏「工具」钮按下去只提示，不影响其余功能");
-            // 顶栏「须知」钮（10-23）：运行时克隆 ⚙ ConfigBtn，放在工具钮左侧 8px
-            //（坐标实测见 `NoticeButton` 文件头；群聊时由 SetRoomButtonsVisible 一并收起）
+                ModMain.P("[ChatWindow] ★工具侧边栏未能绑定（预制件缺 ToolSidePanel？）→ 顶栏「工具」钮按下去只提示，不影响其余功能");
+            // 折叠行模板（内心思量 / 压缩纪要）与附件预览条：同样从预制件绑定
+            ImageAttachPreview.Bind(_r);
+            // 顶栏「须知」钮（10-23；12-15 迁入预制件，x=-321.8 = 工具钮左侧 8px）
+            //（群聊时由 SetRoomButtonsVisible 一并收起）
             NoticeButton.EnsureChatButton(_r.Window);
+
+            // 「↓ N条新消息」浮动钮（BG/Scroll/NewMsgBtn，预制件出厂隐藏）：绑定引用 + 挂点击
+            _newMsgBtn = _r.NewMsgButton;
+            _newMsgBtnLabel = _r.NewMsgButtonLabel;
+            if (_newMsgBtn != null)
+            {
+                var nb = _newMsgBtn.GetComponent<Button>();
+                if (nb != null) ClickUtils.Attach(nb, () => ScrollToNewest());
+                if (_newMsgBtn.activeSelf) _newMsgBtn.SetActive(false);
+            }
             // 删除模式节点（全部可选，缺失=无删除功能）
             if (_r.DeleteButton != null)
             {
@@ -824,14 +835,6 @@ namespace AgentLoopBridge
         {
             bool want = IsOpen && !_followingBottom && _newRowsWhileUnfollowed > 0
                         && _r != null && _r.Scroll != null;
-            if (want && _newMsgBtn == null)
-            {
-                Text lbl;
-                _newMsgBtn = ChatUiBuilder.MakeNewMsgButton(_r.Scroll.transform, out lbl);
-                _newMsgBtnLabel = lbl;
-                var btn = _newMsgBtn != null ? _newMsgBtn.GetComponent<Button>() : null;
-                if (btn != null) ClickUtils.Attach(btn, () => ScrollToNewest());
-            }
             if (_newMsgBtn == null) return;
             if (_newMsgBtn.activeSelf != want) _newMsgBtn.SetActive(want);
             if (want && _newMsgBtnLabel != null)

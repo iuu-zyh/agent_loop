@@ -58,6 +58,16 @@ namespace AgentLoopBridge.Tests
             Eq("徒弟且负好感两条", Join(ContactCategoryCore.CategoriesOf("徒弟", -1)), "徒弟,仇人");
             Eq("零好感不算仇", Join(ContactCategoryCore.CategoriesOf("None", 0)), "");
 
+            // —— 实时补行：姜萌已经显示道侣但从未进 categories.json 的复现形状 ——
+            Check("姜萌未导入也属道侣", ContactCategoryCore.ShowLiveMatch("道侣", "道侣", 90, false, false));
+            Check("情人按游戏语义归道侣", ContactCategoryCore.ShowLiveMatch("道侣", "情人", 50, false, false));
+            Check("不是道侣不能补行", !ContactCategoryCore.ShowLiveMatch("道侣", "师傅", 90, false, false));
+            Check("隐藏关系不得自动恢复", !ContactCategoryCore.ShowLiveMatch("道侣", "道侣", 90, true, false));
+            Check("移出道侣已有墓碑，不得自动回来", !ContactCategoryCore.ShowLiveMatch("道侣", "道侣", 90, false, true));
+            Check("行副标题已显示仇敌时，不以当前道侣补行",
+                  !ContactCategoryCore.ShowLiveMatch("道侣", "道侣", -5, false, false)
+                    && ContactCategoryCore.ShowLiveMatch("仇人", "道侣", -5, false, false));
+
             // —— 名字校验 ——
             Eq("空名拒绝", ContactCategoryCore.ValidateName("  ", null) != null, true);
             Eq("超长拒绝", ContactCategoryCore.ValidateName("一二三四五六七八九十十一二", null) != null, true);   // 13 字
@@ -88,6 +98,29 @@ namespace AgentLoopBridge.Tests
                 new List<string> { "乙" }, new HashSet<string> { "乙" }, tomb, empty);
             Eq("已是成员只跳过", split3.Skip, 1);
             Eq("跳过不产生写入", split3.Add.Count == 0 && split3.NeedConfirm.Count == 0, true);
+
+            var page = ContactCategoryCore.GetMenuPage(0, 0, 6);
+            Eq("空列表首面", page.Number, 0);
+            Eq("空列表末页", page.Last, 0);
+            Eq("空列表零行", page.End, 0);
+            page = ContactCategoryCore.GetMenuPage(0, 6, 6);
+            Eq("满一页无额外分页", page.Last, 0);
+            Eq("满一页尾索引", page.End, 6);
+            page = ContactCategoryCore.GetMenuPage(1, 7, 6);
+            Eq("七个名录有第二页", page.Number, 1);
+            Eq("第二页合法起点", page.Start, 6);
+            Eq("第二页只有剩余名录", page.End, 7);
+            page = ContactCategoryCore.GetMenuPage(999, 13, 6);
+            Eq("过大页码夹紧", page.Number, 2);
+            Eq("最后名录起索引", page.Start, 12);
+            Eq("最后名录尾索引", page.End, 13);
+            page = ContactCategoryCore.GetMenuPage(-1, 20, 8);
+            Eq("负页码夹紧", page.Number, 0);
+            Eq("容量尊重预制件", page.End, 8);
+            Eq("保留没有选中时的默认页", ContactCategoryCore.MenuPageContaining(-1, 6), 0);
+            Eq("重新打开第七项所在页", ContactCategoryCore.MenuPageContaining(6, 6), 1);
+            Eq("超大数不会让尾索引溢出", ContactCategoryCore.GetMenuPage(int.MaxValue, int.MaxValue, 6).End,
+                int.MaxValue);
 
             Console.WriteLine("=== 通过 " + _pass + " / 失败 " + _fails.Count + " ===");
             return _fails.Count == 0 ? 0 : 1;

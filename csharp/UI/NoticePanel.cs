@@ -17,13 +17,16 @@
 /// "宿主根节点 OFF 是防游戏把『UI 层顶部有一个打开中的界面』当成模态"）。
 ///
 /// 所以本面板与那三个**同构**：
-///   ① 树**运行时搭**（不出图、不重打 `.ab`，与 `ToolPanel`/`ImageAttachPreview` 同款理由）；
-///   ② 搭好的树当"预制体"塞进 `g.res.allRes`（`ModAbRes.PutRuntimePrefab`）；
+///   ① 界面 = AB 预制件 `Assets/Resources/UI/UINoticeAi.prefab`（12-14 起；此前是运行期
+///      `BuildTemplate` 现搭一棵树，已删除）→ `ab/ui/uinoticeai.ab` → `ModAbRes.UiPrefabs`；
+///   ② `ModAbRes.EnsureInjected(PrefabKey)` 确认预制体在 `g.res.allRes`（读档会重建资源表）；
 ///   ③ `g.ui.OpenUI(new UITypeBase(Key, (UILayer)0))` 让游戏创建实例 + 挂 Canvas + 排层级；
 ///   ④ 关闭走 `g.ui.CloseUI(...)`，**绝不自己 SetActive(false)** ——
 ///      绕过关窗契约会让登记项泄漏（09-10 事故：世界输入被永久门控）。
 ///
 /// 副产物：蒙版（Dim）与窗口共用一个实例，关窗时由管理器整份收走 ⇒ 症状③一并消失。
+/// 注意：预制件里 Dim/Window 出厂是关的（根保持激活），`CollectRefs` 必须走 `FindByPath`
+/// （与 active 无关），**绝不能用 Transform.Find**。
 ///
 /// ## 三条设计定案
 ///
@@ -74,6 +77,7 @@ namespace AgentLoopBridge
         internal ScrollRect Scroll;
         internal RectTransform Content;    // 卡片容器（VLG + CSF）
         internal Text TabGuideLabel, TabUpdatesLabel;
+        internal Text VersionLabel;
         internal RectTransform TabGuideLine, TabUpdatesLine;
         internal Text FooterLeft, FooterRight;
     }
@@ -82,40 +86,12 @@ namespace AgentLoopBridge
     {
         /// <summary>
         /// 资源键（= `UITypeBase` 名）。**与三个 AB 面板同一套命名**（`UI` + 名）。
-        /// 这张表里的预制体是**运行时搭出来的**，不是 `.ab` 里的（见文件头 ★ 架构）。
+        /// 预制体在 AB 工程 `Assets/Resources/UI/UINoticeAi.prefab`，由 ABBuildRunner 打进
+        /// `ab/ui/uinoticeai.ab`（与 `panel_bg.png.png` 同包，自包含零依赖）。
         /// </summary>
         internal const string PrefabKey = "UINoticeAi";
 
-        // ---- 版面常量（改版式必须同步改文件头那张图）----
-        private const float PanelW = 720f;
-        private const float PanelH = 640f;
-        private const float TitleH = 52f;
-        private const float TabH = 34f;
-        private const float FooterH = 40f;
-        private const float PadX = 32f;          // 内容左右留白
-        private const float ScrollTop = 96f;     // 滚动区顶 = 标题 52 + 页签 34 + 10
-
-        // ---- 文字规格（字号都是整数：Unity Text 只认 int）----
-        private const int FsPanelTitle = 20;
-        private const int FsTab = 15;
-        private const int FsSectionTitle = 15;
-        private const int FsBody = 14;
-        private const int FsPill = 12;
-        private const int FsFooter = 12;
-
-        // ---- 卡片规格 ----
-        private const float CardPad = 16f;
-        private const float BarW = 3f;
-        private const float BarGap = 12f;
-        private const float CardGap = 10f;
-        private const float ReleaseGap = 24f;
-        private const float KeyCapW = 26f;
-        private const float KeyCapH = 24f;
-        private const float KeyCapGap = 10f;
-        private const float ItemIndent = 20f;    // 公告条目给序号留的宽度（"1." 两位足够）
-
         // ---- 状态 ----
-        private static GameObject _template;      // 运行时模板（塞进 g.res，OpenUI 每次克隆它）
         private static GameObject _instance;      // 当前实例根（CloseUI 后由管理器销毁/隐藏 → fake-null）
         private static NoticeRefs _refs;
         private static int _tab = NoticeCore.TabGuide;
@@ -396,7 +372,6 @@ namespace AgentLoopBridge
             // 这里只丢引用，下一次 Show 会重建（**不要**去 CloseUI 一个已经不在的实例）。
             _instance = null;
             _refs = null;
-            _template = null;     // 模板挂在场景里的话也一起没了；下次重建
         }
 
         private static float Now()
@@ -452,11 +427,9 @@ namespace AgentLoopBridge
                     }
                     return false;
                 }
-                // ③ 模板：第一次用才搭（搭一次够，之后一直躺在资源表里被克隆）
-                if (_template == null) _template = BuildTemplate();
-                if (_template == null) { ModMain.P("[Notice] 模板搭建失败"); return false; }
-                if (!ModAbRes.PutRuntimePrefab(PrefabKey, _template))
-                { ModMain.P("[Notice] 模板注入 g.res 失败"); return false; }
+                // ③ 预制体注入（读档/切场景会重建资源表，必须每次 OpenUI 前确认一次）
+                if (!ModAbRes.EnsureInjected(PrefabKey))
+                { ModMain.P("[Notice] 预制体注入失败"); return false; }
                 // ④ 交给游戏创建（挂 Canvas / 排层级 / 登记"打开中"）
                 var ui = g.ui.OpenUI(new UIType.UITypeBase(PrefabKey, (UILayer)0));
                 if (ui == null) { ModMain.P("[Notice] OpenUI 返回 null（登记冲突？）"); return false; }
@@ -473,6 +446,9 @@ namespace AgentLoopBridge
                     return false;
                 }
                 BindClicks(go);
+                // 实例自检（零尺寸 / 缩放 0 / 层级漏设 / 按钮无 target / 单行超宽）。
+                // 12-14 起界面来自 AB 预制件，自检时机从"建完树"改为"实例装配完"。
+                UiKit.AuditSoon(UiRects.Of(go.transform), "Notice");
                 return true;
             }
             catch (Exception e)
@@ -490,12 +466,6 @@ namespace AgentLoopBridge
             _instance = null;
             _refs = null;
         }
-
-        /// <summary>
-        /// 布局归一化（`AbChatPanel`/`AbConfigPanel` 同款）：`UIMgr.CreateUI` 会把实例
-        /// RectTransform 置零（scale=0、rect=0x0）——scale 停 0 就完全不可见。
-        /// 直接设 scale=1 + 全屏 stretch，窗口是它的子节点、居中定尺寸，不受影响。
-        /// </summary>
 
         /// <summary>从实例上收节点引用（按名字 Find，与预制件时代 `CollectRefs` 同形）。</summary>
         private static void CollectRefs(GameObject root)
@@ -518,6 +488,7 @@ namespace AgentLoopBridge
                 r.Content = content;
                 // 页签文字就挂在 "TabGuide"/"TabUpdates" 节点本身上（`MakeText` 不套 Label 子节点），
                 // 与 "TabGuideHit"（那层透明点击区）是两个节点，别写成 "TabGuide/Label"。
+                r.VersionLabel = FindComp<Text>(win, "VersionLabel");
                 r.TabGuideLabel = FindComp<Text>(win, "TabGuide");
                 r.TabUpdatesLabel = FindComp<Text>(win, "TabUpdates");
                 r.TabGuideLine = FindRt(win, "TabGuideLine");
@@ -592,256 +563,6 @@ namespace AgentLoopBridge
         /// </summary>
 
         // ------------------------------------------------------------------
-        // 模板：整棵树在运行时搭（不出图、不重打 .ab）
-        // ------------------------------------------------------------------
-
-        /// <summary>
-        /// 搭一份**模板**（不是实例）：一次性产出，之后每次 `OpenUI` 由游戏克隆它。
-        ///
-        /// 硬约束（`ModAbRes.Inject` 的 `stripCanvas` 同一条）：
-        ///   **不许带 Canvas / CanvasScaler / GraphicRaycaster** —— 那三件套由 `UIMgr.CreateUI`
-        ///   自己挂，预制体自带会撞 "Can't add component ... already added" → OpenUI 内部 NRE（真机实证）。
-        /// 模板建成后保持 inactive：它躺在资源表里，不该在场景里渲染。
-        /// </summary>
-        private static GameObject BuildTemplate()
-        {
-            try
-            {
-                var root = new GameObject(PrefabKey);
-                var rrt = root.AddComponent<RectTransform>();
-                rrt.sizeDelta = new Vector2(PanelW, PanelH);   // 有值即可；实例的尺寸由归一化接管
-
-                // ① 全屏蒙版：吃掉落到面板外的点击（模态），并压暗世界
-                var dim = MakeRect("Dim", root.transform);
-                Stretch(dim);
-                dim.gameObject.AddComponent<CanvasRenderer>();
-                var dimImg = dim.gameObject.AddComponent<Image>();
-                dimImg.sprite = ChatUiBuilder.MakeSlicedSprite(new Color(0f, 0f, 0f, 0.45f), 8, 2);
-                dimImg.type = Image.Type.Sliced;
-                dimImg.color = Color.white;
-                dimImg.raycastTarget = true;
-
-                // ② 窗口（720×640 居中）
-                var win = MakeRect("Window", root.transform);
-                win.anchorMin = win.anchorMax = win.pivot = new Vector2(0.5f, 0.5f);
-                win.sizeDelta = new Vector2(PanelW, PanelH);
-                win.anchoredPosition = Vector2.zero;
-                win.gameObject.AddComponent<CanvasRenderer>();
-                var winImg = win.gameObject.AddComponent<Image>();
-                var paper = TryLoadPaperSprite();
-                if (paper != null)
-                {
-                    winImg.sprite = paper;
-                    winImg.type = Image.Type.Simple;    // 满幅贴：这张图是"整张纸"，不能九宫格拉伸
-                    winImg.color = Color.white;
-                }
-                else
-                {
-                    winImg.sprite = ChatUiBuilder.MakeSlicedSprite(Theme.PaperPageBg, 16, 6);
-                    winImg.type = Image.Type.Sliced;
-                    winImg.color = Color.white;
-                    ModMain.P("[Notice] 底图缺失（art bundle 未载到）→ 退纯色宣纸，功能不受影响");
-                }
-                winImg.raycastTarget = true;      // 窗口自己吃掉点击
-
-                BuildTitleBar(win);
-                BuildTabs(win);
-                BuildScroll(win);
-                BuildFooter(win);
-
-                // ★ layer 必须**最后**统一刷 ★：`new GameObject()` 的 layer 是 0(Default)，
-                //   **不会继承父节点**；而游戏 UI 相机只渲染 UI 层(5)。
-                //   在建 Dim/Window 之前刷 ⇒ 所有子节点仍是 0 ⇒ 面板整屏不可见、且不报任何错。
-                int layer = LayerMask.NameToLayer("UI");
-                if (layer >= 0) SetLayerRecursive(root, layer);
-
-                // ★ 模板根**保持激活**，只把 Dim/Window 关掉 ★
-                //   为什么不能关根：`new GameObject()` 建出来是**真场景对象**（不是 prefab 资产），
-                //   它躺在 g.res.allRes 里等着被 Instantiate。根关掉的话，克隆出来的实例也是关的，
-                //   而 `Show()` 只点亮 Window ⇒ `activeInHierarchy` 仍为 false ⇒ 面板永远不显示。
-                //   关掉两个子节点就够了：根上没有 Graphic，不渲染任何东西。
-                //   （这也正好与三个 AB 面板同形：预制体根是活的，BG 出厂是关的。）
-                dim.gameObject.SetActive(false);
-                win.gameObject.SetActive(false);
-                UiKit.AuditSoon(UiRects.Of(root.transform), "Notice");
-                return root;
-            }
-            catch (Exception e)
-            {
-                ModMain.P("[Notice] BuildTemplate 失败: " + e.Message);
-                return null;
-            }
-        }
-
-        /// <summary>
-        /// 从 art bundle 里取宣纸底图。**失败返回 null**（纯色兜底，绝不抛）。
-        /// bundle 名 = `panel_bg.png.png`（`ModAbRes` 已把 `ModRes/AssetBundle/**` 全部直载并
-        /// 按文件名小写入表），取其第一张 Sprite。
-        /// </summary>
-        private static Sprite TryLoadPaperSprite()
-        {
-            try { return ModAbRes.LoadFirstSprite("panel_bg.png.png"); }
-            catch (Exception e) { ModMain.P("[Notice] 取底图失败: " + e.Message); return null; }
-        }
-
-        private static void BuildTitleBar(RectTransform win)
-        {
-            var title = MakeText("TitleLabel", win, "须知", FsPanelTitle, Theme.PaperInk,
-                                 TextAnchor.MiddleLeft, FontStyle.Bold);
-            var trt = title.rectTransform;
-            trt.anchorMin = new Vector2(0f, 1f); trt.anchorMax = new Vector2(0f, 1f);
-            trt.pivot = new Vector2(0f, 1f);
-            trt.sizeDelta = new Vector2(120f, TitleH);
-            trt.anchoredPosition = new Vector2(PadX, 0f);
-
-            var ver = MakeText("VersionLabel", win, "v" + NoticeContentCore.LatestVersion, FsPill,
-                               Theme.PaperInkDim, TextAnchor.MiddleLeft, FontStyle.Normal);
-            var vrt = ver.rectTransform;
-            vrt.anchorMin = new Vector2(0f, 1f); vrt.anchorMax = new Vector2(0f, 1f);
-            vrt.pivot = new Vector2(0f, 1f);
-            vrt.sizeDelta = new Vector2(120f, TitleH);
-            vrt.anchoredPosition = new Vector2(PadX + 58f, 0f);
-
-            // ✕ 的底同样是 α=1/255（不是 0）：见 MakeTab 里"点不动"的注释
-            var closeBg = new Color(0f, 0f, 0f, 1f / 255f);
-            var close = NewButton("CloseBtn", win, "✕", 16, Theme.PaperInkDim, closeBg);
-            var crt = close.GetComponent<RectTransform>();
-            crt.anchorMin = crt.anchorMax = new Vector2(1f, 1f);
-            crt.pivot = new Vector2(1f, 1f);
-            crt.sizeDelta = new Vector2(44f, TitleH);
-            crt.anchoredPosition = new Vector2(-8f, 0f);
-            // ★ 这里**不绑** onClick ★：模板只是"外观样板"，`OpenUI` 克隆出来的实例
-            //   不会带运行期挂的 UnityEvent 监听。绑定统一在 `BindClicks`（实例上）做。
-        }
-
-        private static void BuildTabs(RectTransform win)
-        {
-            MakeTab(win, NoticeCore.TabGuide, NoticeContentCore.GuideTitle, PadX, "TabGuide", "TabGuideLine");
-            MakeTab(win, NoticeCore.TabUpdates, NoticeContentCore.UpdatesTitle, PadX + 108f,
-                    "TabUpdates", "TabUpdatesLine");
-
-            var line = MakeRect("TabLine", win);
-            line.anchorMin = new Vector2(0f, 1f); line.anchorMax = new Vector2(1f, 1f);
-            line.pivot = new Vector2(0.5f, 1f);
-            line.sizeDelta = new Vector2(-PadX * 2f, 1f);
-            line.anchoredPosition = new Vector2(0f, -(TitleH + TabH));
-            line.gameObject.AddComponent<CanvasRenderer>();
-            var img = line.gameObject.AddComponent<Image>();
-            img.color = Theme.PaperHairline;
-            img.raycastTarget = false;
-        }
-
-        private static Text MakeTab(RectTransform win, int tab, string label, float x,
-                                    string nodeName, string lineName)
-        {
-            var t = MakeText(nodeName, win, label, FsTab, Theme.PaperInk,
-                             TextAnchor.MiddleLeft, FontStyle.Bold);
-            var rt = t.rectTransform;
-            rt.anchorMin = new Vector2(0f, 1f); rt.anchorMax = new Vector2(0f, 1f);
-            rt.pivot = new Vector2(0f, 1f);
-            rt.sizeDelta = new Vector2(96f, TabH);
-            rt.anchoredPosition = new Vector2(x, -TitleH);
-
-            // 点击区：文字本身不吃射线（见 MakeText），故加一层"几乎透明"的按钮盖住它。
-            //
-            // ★ 底色**必须是 α=1/255，绝不能是 Color.clear(α=0)** ★（10-23 用户报"更新公告点不动"，就是这条）
-            //   `alpha=0` 的 Graphic 会被 canvas 判为剔除（`CanvasRenderer.cull = true`），
-            //   而 `GraphicRaycaster` **会跳过被剔除的图形** ⇒ 这层既看不见、也点不到。
-            //   与 `ToolPanel:342`（滚动命中区）、`BigPortrait.PickTint`（模态拦截层）同一处理。
-            //   1/255 在屏幕上肉眼不可见，但足以让 raycaster 认它。
-            var hitColor = new Color(0f, 0f, 0f, 1f / 255f);
-            var hit = NewButton(nodeName + "Hit", win, "", FsTab, hitColor, hitColor);
-            var hrt = hit.GetComponent<RectTransform>();
-            hrt.anchorMin = new Vector2(0f, 1f); hrt.anchorMax = new Vector2(0f, 1f);
-            hrt.pivot = new Vector2(0f, 1f);
-            // 点击区比文字**宽一点**（96 → 104）且左移 4px：玩家不会精确点中字，
-            // 点在两页之间的空隙里没反应会被当成"按钮坏了"。
-            // 高度用满整条页签带（TabH），上下不留缝。
-            hrt.sizeDelta = new Vector2(104f, TabH);
-            hrt.anchoredPosition = new Vector2(x - 4f, -TitleH);
-            // 同上：不在此绑 onClick，交给实例侧的 `BindClicks`
-
-            var u = MakeRect(lineName, win);
-            u.anchorMin = new Vector2(0f, 1f); u.anchorMax = new Vector2(0f, 1f);
-            u.pivot = new Vector2(0f, 1f);
-            u.sizeDelta = new Vector2(56f, 3f);
-            u.anchoredPosition = new Vector2(x, -(TitleH + TabH - 3f));
-            u.gameObject.AddComponent<CanvasRenderer>();
-            var ui = u.gameObject.AddComponent<Image>();
-            ui.color = Theme.PaperAccent;
-            ui.raycastTarget = false;
-            return t;
-        }
-
-        private static void BuildScroll(RectTransform win)
-        {
-            var scrollRt = MakeRect("Scroll", win);
-            scrollRt.anchorMin = new Vector2(0f, 0f);
-            scrollRt.anchorMax = new Vector2(1f, 1f);
-            scrollRt.pivot = new Vector2(0.5f, 0.5f);
-            // 底部比页脚多让 8px：文字如果正好贴到页脚顶边，看着像"被页脚压住"
-            scrollRt.offsetMin = new Vector2(PadX, FooterH + 8f);
-            scrollRt.offsetMax = new Vector2(-PadX, -ScrollTop);
-
-            // 滚动区必须自带一张**可命中的 Graphic**，否则滚轮/拖动一点进不来
-            //（`ToolPanel`/`AbConfigPanel.EnsureScrollInputTarget` 同一个坑）。
-            scrollRt.gameObject.AddComponent<CanvasRenderer>();
-            var hit = scrollRt.gameObject.AddComponent<Image>();
-            hit.color = new Color(0f, 0f, 0f, 1f / 255f);   // 不写 0：α=0 会被当"不渲染"剔除
-            hit.raycastTarget = true;
-
-            var scroll = scrollRt.gameObject.AddComponent<ScrollRect>();
-            scroll.horizontal = false;
-            scroll.vertical = true;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
-            scroll.scrollSensitivity = 40f;
-            scroll.inertia = true;
-
-            var viewport = MakeRect("Viewport", scrollRt);
-            Stretch(viewport);
-            viewport.gameObject.AddComponent<CanvasRenderer>();
-            viewport.gameObject.AddComponent<RectMask2D>();
-            scroll.viewport = viewport;
-
-            var content = MakeRect("Content", viewport);
-            content.anchorMin = new Vector2(0f, 1f);
-            content.anchorMax = new Vector2(1f, 1f);
-            content.pivot = new Vector2(0.5f, 1f);
-            content.sizeDelta = Vector2.zero;
-            content.anchoredPosition = Vector2.zero;
-            var vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = CardGap;
-            vlg.padding = new RectOffset(0, 0, 2, 10);
-            vlg.childControlWidth = true;
-            vlg.childControlHeight = true;
-            vlg.childForceExpandWidth = true;
-            vlg.childForceExpandHeight = false;
-            var csf = content.gameObject.AddComponent<ContentSizeFitter>();
-            csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-            scroll.content = content;
-        }
-
-        private static void BuildFooter(RectTransform win)
-        {
-            var left = MakeText("FooterLeft", win, "", FsFooter, Theme.PaperInkDim,
-                                TextAnchor.MiddleLeft, FontStyle.Normal);
-            var lrt = left.rectTransform;
-            lrt.anchorMin = new Vector2(0f, 0f); lrt.anchorMax = new Vector2(0.5f, 0f);
-            lrt.pivot = new Vector2(0f, 0f);
-            lrt.offsetMin = new Vector2(PadX, 8f);
-            lrt.offsetMax = new Vector2(0f, FooterH - 8f);
-
-            var right = MakeText("FooterRight", win, "", FsFooter, Theme.PaperInkDim,
-                                 TextAnchor.MiddleRight, FontStyle.Normal);
-            var rrt = right.rectTransform;
-            rrt.anchorMin = new Vector2(0.5f, 0f); rrt.anchorMax = new Vector2(1f, 0f);
-            rrt.pivot = new Vector2(1f, 0f);
-            rrt.offsetMin = new Vector2(0f, 8f);
-            rrt.offsetMax = new Vector2(-PadX, FooterH - 8f);
-        }
-
-        // ------------------------------------------------------------------
         // 内容（页切换 = 整块重建；两张表都只有十来张卡，重建成本可忽略）
         // ------------------------------------------------------------------
 
@@ -876,8 +597,7 @@ namespace AgentLoopBridge
             ClearContent(r.Content);
             try
             {
-                if (tab == NoticeCore.TabUpdates) BuildReleases(r.Content);
-                else BuildGuide(r.Content);
+                NoticeCards.Fill(r.Content, tab, _renderSeenSeq);
                 LayoutRebuilder.ForceRebuildLayoutImmediate(r.Content);
             }
             catch (Exception e) { ModMain.P("[Notice] BuildTab 失败: " + e.Message); }
@@ -888,8 +608,18 @@ namespace AgentLoopBridge
             var r = _refs;
             if (r == null) return;
             bool guide = tab == NoticeCore.TabGuide;
-            if (r.TabGuideLabel != null) r.TabGuideLabel.color = guide ? Theme.PaperInk : Theme.PaperInkDim;
-            if (r.TabUpdatesLabel != null) r.TabUpdatesLabel.color = guide ? Theme.PaperInkDim : Theme.PaperInk;
+            // 文案唯一真相在 NoticeContentCore（预制件里只是占位外观；改版号/页签文案不用重打 AB）
+            if (r.VersionLabel != null) r.VersionLabel.text = "v" + NoticeContentCore.LatestVersion;
+            if (r.TabGuideLabel != null)
+            {
+                r.TabGuideLabel.text = NoticeContentCore.GuideTitle;
+                r.TabGuideLabel.color = guide ? Theme.PaperInk : Theme.PaperInkDim;
+            }
+            if (r.TabUpdatesLabel != null)
+            {
+                r.TabUpdatesLabel.text = NoticeContentCore.UpdatesTitle;
+                r.TabUpdatesLabel.color = guide ? Theme.PaperInkDim : Theme.PaperInk;
+            }
             if (r.TabGuideLine != null) r.TabGuideLine.gameObject.SetActive(guide);
             if (r.TabUpdatesLine != null) r.TabUpdatesLine.gameObject.SetActive(!guide);
         }
@@ -921,315 +651,6 @@ namespace AgentLoopBridge
             }
             catch { }
         }
-
-        /// <summary>内容宽度（= 卡片宽度）。视口宽 − 两侧留白，固定值；文字测量靠它。</summary>
-        private static float ContentW { get { return PanelW - PadX * 2f; } }
-
-        private static void BuildGuide(Transform parent)
-        {
-            float w = ContentW;
-            for (int i = 0; i < NoticeContentCore.Guide.Length; i++)
-                MakeSectionCard(parent, NoticeContentCore.Guide[i], w);
-        }
-
-        private static void BuildReleases(Transform parent)
-        {
-            float w = ContentW;
-            int seen = _renderSeenSeq;       // 快照，不是实时值（见 _renderSeenSeq 注释）
-            for (int i = 0; i < NoticeContentCore.Releases.Length; i++)
-            {
-                var rel = NoticeContentCore.Releases[i];
-                if (i > 0) AddSpacer(parent, ReleaseGap - CardGap);   // VLG 已给了 CardGap
-                MakeReleaseHeader(parent, rel, w, NoticeCore.IsNew(rel.Seq, seen));
-                for (int j = 0; j < rel.Items.Length; j++)
-                    MakeItemCard(parent, j + 1, rel.Items[j], w);
-            }
-        }
-
-        // ------------------------------------------------------------------
-        // 卡片（高度按**实测文字**算：`Text.preferredHeight` 在宽度确定后就是准的）
-        // ------------------------------------------------------------------
-
-        /// <summary>「使用须知」的一节：青瓷竖条 + 标题（可带键帽）+ 正文。</summary>
-        private static void MakeSectionCard(Transform parent, NoticeSection sec, float w)
-        {
-            float textW = w - CardPad * 2f - BarW - BarGap;
-            bool hasCap = !string.IsNullOrEmpty(sec.KeyCap);
-            float titleW = textW - (hasCap ? KeyCapW + KeyCapGap : 0f);
-
-            var title = MakeText("Title", parent, sec.Title ?? "", FsSectionTitle, Theme.PaperInk,
-                                 TextAnchor.UpperLeft, FontStyle.Bold);
-            var trt = title.rectTransform;
-            trt.sizeDelta = new Vector2(Mathf.Max(60f, titleW), 0f);
-            float titleH = Mathf.Max(KeyCapH, title.preferredHeight);
-
-            var body = MakeBodyText(parent, sec.Lines);
-            var brt = body.rectTransform;
-            brt.sizeDelta = new Vector2(textW, 0f);
-            float bodyH = body.preferredHeight;
-
-            float h = CardPad * 2f + titleH + 6f + bodyH;
-            MakeCardShell(parent, w, h, out var inner);
-            title.transform.SetParent(inner, false);
-            Layout(trt, CardPad + BarW + BarGap + (hasCap ? KeyCapW + KeyCapGap : 0f), -CardPad,
-                   Mathf.Max(60f, titleW), titleH);
-            if (hasCap) MakeKeyCap(inner, sec.KeyCap, CardPad + BarW + BarGap, -CardPad, titleH);
-            body.transform.SetParent(inner, false);
-            Layout(brt, CardPad + BarW + BarGap, -(CardPad + titleH + 6f), textW, bodyH);
-        }
-
-        /// <summary>
-        /// 「更新公告」的一条：`1. 正文`（编号与正文同为一行，工坊更新日志的写法）。
-        ///
-        /// 为什么不再给每条一个小标题：工坊那边就是"编号 + 一句话"，玩家读公告是**扫**不是读。
-        /// 自己编一句短标题反而要求他两遍：先读标题、再读正文，才知道到底改了什么。
-        /// </summary>
-        private static void MakeItemCard(Transform parent, int index, string text, float w)
-        {
-            float textW = w - CardPad * 2f - BarW - BarGap - ItemIndent;
-            if (textW < 80f) textW = 80f;    // 防呆：宽度算错时宁可窄，不要让 Text 宽度为负
-            var body = MakeBodyText(parent, new[] { text });
-            body.color = Theme.PaperInk;      // 公告正文用墨色（它本身就是那句"改了什么"）
-            var brt = body.rectTransform;
-            brt.sizeDelta = new Vector2(textW, 0f);
-            float bodyH = body.preferredHeight;
-
-            // 条目卡上下留白比段落卡窄（段落卡 CardPad=16 是给"一坨正文"留呼吸的；
-            // 这里通常只有一行字，16+16 会让每张卡看着像空的，一屏也放不下几条）
-            const float itemPad = 10f;
-            float h = itemPad * 2f + bodyH;
-            MakeCardShell(parent, w, h, out var inner);
-
-            // 序号：与正文同一行起头（弱墨、等宽感靠两位数字自然对齐）
-            var num = MakeText("Index", inner, index + ".", FsBody, Theme.PaperInkDim,
-                               TextAnchor.UpperLeft, FontStyle.Normal);
-            Layout(num.rectTransform, CardPad + BarW + BarGap, -itemPad, ItemIndent, bodyH);
-            body.transform.SetParent(inner, false);
-            Layout(brt, CardPad + BarW + BarGap + ItemIndent, -itemPad, textW, bodyH);
-        }
-
-        /// <summary>
-        /// 版本组头：`更新于：10 月 23 日 下午 1:35` + `作者：iuuuuuu` +（新的）「新」标记。
-        /// 两行都与工坊更新日志同字（用户 10-23 指定照那个格式）。
-        /// </summary>
-        private static void MakeReleaseHeader(Transform parent, NoticeRelease rel, float w, bool isNew)
-        {
-            // 两行（工坊更新日志就是"更新于 / 作者"两行）：各 20px 高 + 底部发丝线，
-            // 行高必须 ≥ 40，否则第二行会溢出到下面第一张卡片上（无裁剪，会叠字）。
-            const float rowH = 44f;
-            const float lineH = 20f;
-            var row = MakeRect("ReleaseHeader", parent);
-            row.gameObject.AddComponent<CanvasRenderer>();
-            var le = row.gameObject.AddComponent<LayoutElement>();
-            le.preferredHeight = rowH;
-            le.minHeight = rowH;
-
-            var date = MakeText("Date", row,
-                                "更新于：" + (rel.Date ?? ""), FsPill, Theme.PaperInkDim,
-                                TextAnchor.MiddleLeft, FontStyle.Normal);
-            Layout(date.rectTransform, 0f, 0f, w - 60f, lineH);
-
-            if (isNew)
-            {
-                var tag = MakeRect("NewTag", row);
-                tag.anchorMin = tag.anchorMax = new Vector2(1f, 1f);
-                tag.pivot = new Vector2(1f, 0.5f);
-                tag.sizeDelta = new Vector2(38f, 20f);
-                tag.anchoredPosition = new Vector2(0f, -rowH * 0.5f);
-                tag.gameObject.AddComponent<CanvasRenderer>();
-                var timg = tag.gameObject.AddComponent<Image>();
-                timg.sprite = ChatUiBuilder.MakeSlicedSprite(Theme.PaperAccent, 10, 4);
-                timg.type = Image.Type.Sliced;
-                timg.color = Color.white;
-                timg.raycastTarget = false;
-                var tl = MakeText("Label", tag, "新", 11, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
-                Stretch(tl.rectTransform, 2f, 0f, 2f, 0f);
-            }
-
-            var author = MakeText("Author", row,
-                                  "作者：" + (rel.Author ?? ""), FsPill, Theme.PaperInkDim,
-                                  TextAnchor.MiddleLeft, FontStyle.Normal);
-            Layout(author.rectTransform, 0f, -lineH, w, lineH);
-
-            // 组头下的发丝线（把版本头与它下面那串卡片绑成一组）
-            var line = MakeRect("Line", row);
-            line.anchorMin = new Vector2(0f, 0f);
-            line.anchorMax = new Vector2(1f, 0f);
-            line.pivot = new Vector2(0.5f, 0f);
-            line.sizeDelta = new Vector2(0f, 1f);
-            line.anchoredPosition = Vector2.zero;
-            line.gameObject.AddComponent<CanvasRenderer>();
-            var limg = line.gameObject.AddComponent<Image>();
-            limg.color = Theme.PaperHairline;
-            limg.raycastTarget = false;
-        }
-
-        /// <summary>
-        /// 卡片外壳：外层 1px 发丝线（比内层大 1px）+ 内层纸白底 + 左侧青瓷竖条。
-        /// 用两层 Image 而不是 `Outline` 组件：Outline 会把顶点翻四倍，且线宽随字号变化不稳。
-        /// </summary>
-        private static void MakeCardShell(Transform parent, float w, float h, out RectTransform inner)
-        {
-            var edge = MakeRect("CardEdge", parent);
-            edge.gameObject.AddComponent<CanvasRenderer>();
-            var edgeImg = edge.gameObject.AddComponent<Image>();
-            edgeImg.sprite = ChatUiBuilder.MakeSlicedSprite(Theme.PaperHairline, 12, 4);
-            edgeImg.type = Image.Type.Sliced;
-            edgeImg.color = Color.white;
-            edgeImg.raycastTarget = false;
-            var edgeLe = edge.gameObject.AddComponent<LayoutElement>();
-            edgeLe.preferredHeight = h;
-            edgeLe.minHeight = h;
-            edgeLe.flexibleWidth = 1f;
-
-            inner = MakeRect("Card", edge);
-            inner.anchorMin = Vector2.zero;
-            inner.anchorMax = Vector2.one;
-            inner.pivot = new Vector2(0.5f, 0.5f);
-            inner.offsetMin = new Vector2(1f, 1f);
-            inner.offsetMax = new Vector2(-1f, -1f);
-            inner.gameObject.AddComponent<CanvasRenderer>();
-            var bg = inner.gameObject.AddComponent<Image>();
-            bg.sprite = ChatUiBuilder.MakeSlicedSprite(Theme.PaperCardBg, 12, 4);
-            bg.type = Image.Type.Sliced;
-            bg.color = Color.white;
-            bg.raycastTarget = false;
-
-            var bar = MakeRect("Bar", inner);
-            bar.anchorMin = new Vector2(0f, 0f);
-            bar.anchorMax = new Vector2(0f, 1f);
-            bar.pivot = new Vector2(0f, 0.5f);
-            bar.sizeDelta = new Vector2(BarW, -20f);
-            bar.anchoredPosition = new Vector2(CardPad - 2f, 0f);
-            bar.gameObject.AddComponent<CanvasRenderer>();
-            var barImg = bar.gameObject.AddComponent<Image>();
-            barImg.sprite = ChatUiBuilder.MakeSlicedSprite(Theme.PaperAccent, 6, 2);
-            barImg.type = Image.Type.Sliced;
-            barImg.color = Color.white;
-            barImg.raycastTarget = false;
-        }
-
-        /// <summary>键帽（白底 + 1px 墨线圆角 + 青瓷字）——比"把字母加粗放大"更像键盘上的键。</summary>
-        private static void MakeKeyCap(Transform parent, string key, float x, float y, float rowH)
-        {
-            var cap = MakeRect("KeyCap", parent);
-            cap.anchorMin = cap.anchorMax = new Vector2(0f, 1f);
-            cap.pivot = new Vector2(0f, 1f);
-            cap.sizeDelta = new Vector2(KeyCapW, KeyCapH);
-            cap.anchoredPosition = new Vector2(x, y - (rowH - KeyCapH) * 0.5f);
-            cap.gameObject.AddComponent<CanvasRenderer>();
-            var img = cap.gameObject.AddComponent<Image>();
-            img.sprite = ChatUiBuilder.MakeSlicedSprite(Theme.PaperKeycapBg, 12, 4);
-            img.type = Image.Type.Sliced;
-            img.color = Color.white;
-            img.raycastTarget = false;
-
-            var stroke = MakeRect("Stroke", cap);
-            Stretch(stroke);
-            stroke.gameObject.AddComponent<CanvasRenderer>();
-            var simg = stroke.gameObject.AddComponent<Image>();
-            simg.sprite = ChatUiBuilder.MakeSlicedSprite(Theme.PaperInkDim, 12, 1);
-            simg.type = Image.Type.Sliced;
-            simg.color = new Color(1f, 1f, 1f, 0.55f);
-            simg.raycastTarget = false;
-
-            var label = MakeText("Label", stroke, key, 13, Theme.PaperAccent,
-                                 TextAnchor.MiddleCenter, FontStyle.Bold);
-            Stretch(label.rectTransform);
-        }
-
-        /// <summary>
-        /// 一段正文。`lines` 的每一项是**一个自然段**，段之间空一行 —— 靠 `lineSpacing` 给的
-        /// 行距只够分开"折行"，分不开"两条并列的步骤"：第一段（连不上怎么办）有五条动作，
-        /// 挤成连续折行时玩家会以为是一句话没说完。
-        /// </summary>
-        private static Text MakeBodyText(Transform parent, string[] lines)
-        {
-            string s = "";
-            if (lines != null)
-            {
-                for (int i = 0; i < lines.Length; i++)
-                {
-                    if (string.IsNullOrEmpty(lines[i])) continue;
-                    if (s.Length > 0) s += "\n\n";      // 空一行 = 段落间隔
-                    s += lines[i];
-                }
-            }
-            var t = MakeText("Body", parent, s, FsBody, Theme.PaperInk, TextAnchor.UpperLeft, FontStyle.Normal);
-            t.lineSpacing = 1.35f;      // 中文字密，1.35 比默认 1 好读（默认会把两行贴在一起）
-            return t;
-        }
-
-        private static void AddSpacer(Transform parent, float h)
-        {
-            var sp = MakeRect("Spacer", parent);
-            sp.gameObject.AddComponent<CanvasRenderer>();
-            var le = sp.gameObject.AddComponent<LayoutElement>();
-            le.preferredHeight = Mathf.Max(0f, h);
-            le.minHeight = Mathf.Max(0f, h);
-        }
-
-        // ------------------------------------------------------------------
-        // 小工具
-        // ------------------------------------------------------------------
-
-
-        /// <summary>左上角定位（本面板全用绝对坐标：尺寸固定，不做自适应）。</summary>
-        private static void Layout(RectTransform rt, float x, float y, float w, float h)
-        {
-            rt.anchorMin = new Vector2(0f, 1f);
-            rt.anchorMax = new Vector2(0f, 1f);
-            rt.pivot = new Vector2(0f, 1f);
-            rt.sizeDelta = new Vector2(w, h);
-            rt.anchoredPosition = new Vector2(x, y);
-        }
-
-        private static Text MakeText(string name, Transform parent, string text, int size,
-                                     Color color, TextAnchor align, FontStyle style)
-        {
-            // 公告栏的皮肤：行距 1.2、关富文本（文案里的 <> 不许被当标签吞掉）、字号不四舍五入
-            return UiKit.MakeText(name, parent, text, size, color, align, style,
-                                  wrap: true, richText: false, lineSpacing: 1.2f, roundSize: false);
-        }
-
-        private static GameObject NewButton(string name, Transform parent, string label, int size,
-                                            Color labelColor, Color bg)
-        {
-            var rt = MakeRect(name, parent);
-            rt.gameObject.AddComponent<CanvasRenderer>();
-            var img = rt.gameObject.AddComponent<Image>();
-            img.sprite = null;                // 纯色块（需要九宫格时调用方自行换贴图）
-            img.color = bg;
-            img.raycastTarget = true;
-            var btn = rt.gameObject.AddComponent<Button>();
-            btn.targetGraphic = img;
-            // ★ 透明底必须用 None 过渡 ★：ColorTint 会把"透明黑"乘成不透明灰，
-            //   hover 时凭空浮出一个灰方块盖住页签/✕ 的文字（实测过的观感 bug）。
-            // 判据用 0.02 而不是 0.01：点击区底色是 1/255(≈0.0039) + 想留一点余量，
-            // 这类"看不见的按钮"一律不要 hover 变色（否则会凭空浮出灰块）。
-            if (bg.a < 0.02f) btn.transition = Selectable.Transition.None;
-            else
-            {
-                btn.transition = Selectable.Transition.ColorTint;
-                var cb = btn.colors;
-                cb.normalColor = Color.white;
-                cb.highlightedColor = new Color(0.94f, 0.94f, 0.94f, 1f);
-                cb.pressedColor = new Color(0.86f, 0.86f, 0.86f, 1f);
-                cb.selectedColor = Color.white;
-                cb.disabledColor = new Color(1f, 1f, 1f, 0.5f);
-                cb.colorMultiplier = 1f;
-                cb.fadeDuration = 0.08f;
-                btn.colors = cb;
-            }
-            if (!string.IsNullOrEmpty(label))
-            {
-                var t = MakeText("Label", rt, label, size, labelColor, TextAnchor.MiddleCenter, FontStyle.Normal);
-                Stretch(t.rectTransform);
-            }
-            return rt.gameObject;
-        }
-
-
 
     }
 }

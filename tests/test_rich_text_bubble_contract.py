@@ -274,7 +274,11 @@ def test_runtime_leg_sets_line_spacing_and_rich_text():
 
 def test_action_rows_and_summary_share_the_line_spacing():
     """工具结果 / 行动记录 / 内心思量 / 压缩纪要这些**长文本块**也要行距。
-    它们不是气泡（走 `AttachAutoText` / 自建 `Text`），漏掉就是"气泡好读了、行动记录还是一坨"。"""
+
+    12-15 起 ThinkGroup/SummaryGroup 的正文来自预制件模板（`BG/Templates/ThinkGroup/Body`、
+    `BG/Templates/SummaryGroup/Body`），行距 1.35 固化在模板的 `m_LineSpacing` 里；
+    代码侧保留运行期兜底（把模板正文的 lineSpacing 对到 `BubbleTextCore.BubbleLineSpacing`）。
+    """
     src = _read(ITEMS)
     n = src.count("lineSpacing = BubbleTextCore.BubbleLineSpacing")
     assert n >= 3, "长文本块的行距只设了 %d 处（应为 气泡行/思量/纪要 至少 3 处）" % n

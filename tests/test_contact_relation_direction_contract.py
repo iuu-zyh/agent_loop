@@ -72,7 +72,9 @@ def _body(src: str, signature: str) -> str:
 
 def test_live_row_flips_the_directed_relation():
     """活人行的关系标签必须过 `CounterpartCn` —— 少了它就是用户报的那句「我是他师父却写师傅」。"""
-    body = _strip_comments(_body(_read("UI/ContactPresenter.cs"), "private static string SubOf(ContactEntry e)"))
+    source = _read("UI/ContactPresenter.cs")
+    assert "TryCurrentRowRelation" in _strip_comments(_body(source, "private static string SubOf(ContactEntry e)"))
+    body = _strip_comments(_body(source, "private static bool TryCurrentRowRelation("))
     assert re.search(r"RelationLabelCore\.CounterpartCn\(\s*UnitSnapshot\.RelationCn\(relEn\)\s*\)", body), (
         "活人行没有把 NPC 簿口径翻成玩家视角 —— 玩家是某 NPC 的师父时，他那一行会写「师傅」"
     )

@@ -1,17 +1,19 @@
 /// <summary>
-/// 对话 UI 静态构建器 —— 用代码搭出整棵 UGUI 节点树，返回 ChatWindowRefs 契约。
+/// 对话 UI 的**共享绘图工具**（预制体版专用）。
 ///
-/// 各司其职：本文件只负责「搭节点/贴样式/藏模板」。不订阅任何事件、没有 Update、
-/// 不知道 WsClient 存在。所有视觉定义（层级、颜色、字号、九宫格、模板）只在这里。
+/// ★ 历史与现状：本文件原先叫「对话 UI 静态构建器」，含一个 `Build(Transform)` 用纯代码
+///   搭出整棵 UGUI 树、返回 ChatWindowRefs —— 那是**代码版兜底链**，与 AB 预制体版并存，
+///   造成同一套 UI 两处定义（改一处忘另一处，视觉就不对且不报错）。
+///   代码版已整体删除：对话 UI 现在**只有** AB 预制体这一条路
+///   （`AbChatPanel.CollectRefs` 从 UIChatAi.prefab 取节点）。
 ///
-/// IL2CPP 注意：所有「可点」对象统一挂 UnityEngine.UI.Button，回调经 ClickUtils
-/// 「三步写法」（Action → UnityAction.op_Implicit → onClick.AddListener）挂接——
-/// 委托桥已由编译级冒烟实证（UnityAction 定义于 UnityEngine.CoreModule.dll，
-/// 含 implicit operator UnityAction(Action)），ClickCatcher 轮询已退役。
-/// 直接 AddListener(() => {}) 会 CS1660（UnityAction 是 Unhollower 生成类，非 C# delegate），
-/// 必须显式三步转换。
+/// 保留下来的都是**预制体版仍在用**的共享件：
+///   · `MakeSlicedSprite` / `MakeCircleSprite` —— 运行期生成九宫格/圆形贴图
+///     （预制体里没有对应资源时，ToolPanel/NoticePanel/UnreadBanner 等调用）；
+///   · `ResolveSharedFont` —— 全工程唯一的字体三级兜底入口。
 ///
-/// 对外只有一个入口：Build(Transform parent) → ChatWindowRefs。
+/// 本文件仍然「只画图、不订阅事件、没有 Update、不知道 WsClient」。
+/// 可点对象统一挂 UnityEngine.UI.Button，回调经 `ClickUtils` 三步写法。
 /// </summary>
 using System;
 using UnityEngine;
@@ -23,322 +25,6 @@ namespace AgentLoopBridge
 {
     public static class ChatUiBuilder
     {
-        // ---- 版式常量（视觉定义集中于此）----
-        private const float PANEL_W = 520f;
-        private const float PANEL_H = 760f;
-        /// <summary>气泡最大宽 = 内容区可用宽 − 两侧安全边距。
-        ///
-        /// ★ 11-19：原来这里是写死的 330 ★ 用户报"气泡全挤在左侧" —— 死宽在宽面板里
-        /// 右边空一大片。现在跟内容区算：`PANEL_W − 滚动区左右各 10 − Content 左右 padding 各 6`。
-        /// （AB 预制体那条路不走这里，见 `BubbleWidthCore` / `ChatItemViews.ChatBubble`。）</summary>
-        private static float BubbleMaxWidth
-        {
-            get { return PANEL_W - 20f - 12f - BubbleWidthCore.SafetyMargin; }
-        }
-        private const int UI_LAYER = 5;                    // Unity 标准 UI 层（Build 时用 NameToLayer 兜底解析）
-
-        // ---- 配色（深色共用件在 Theme，面板专属件留这里）----
-        private static readonly Color PanelBg = Theme.DarkPanelBg;
-        private static readonly Color ScrollBg = new Color(0f, 0f, 0f, 0.30f);
-        private static readonly Color UserBubble = new Color(0.145f, 0.30f, 0.58f, 1f);
-        private static readonly Color NpcBubble = new Color(0.93f, 0.94f, 0.97f, 1f);
-        private static readonly Color CtrlBg = Theme.DarkCtrlBg;
-        private static readonly Color TextDark = new Color(0.10f, 0.11f, 0.16f, 1f);
-        private static readonly Color TextLight = Theme.DarkTextLight;
-        private static readonly Color TextDim = Theme.DarkTextDim;
-
-        /// <summary>搭对话 UI 整树。parent 通常是 g.root（游戏场景根，随游戏持久）。</summary>
-        public static ChatWindowRefs Build(Transform parent)
-        {
-            var refs = new ChatWindowRefs();
-
-            int layer = LayerMask.NameToLayer("UI");
-            if (layer < 0) layer = UI_LAYER;
-
-            // ---------- ① Canvas 根 ----------
-            var canvasGo = new GameObject("AgentLoopChatCanvas");
-            canvasGo.transform.SetParent(parent, false);
-            canvasGo.layer = layer;
-            canvasGo.AddComponent<RectTransform>();
-            var canvas = canvasGo.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = 3000; // 压过普通 UI
-            canvasGo.AddComponent<CanvasScaler>().uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            var scaler = canvasGo.GetComponent<CanvasScaler>();
-            scaler.referenceResolution = new Vector2(1920f, 1080f);
-            scaler.matchWidthOrHeight = 0.5f;
-            canvasGo.AddComponent<GraphicRaycaster>();
-            refs.Root = canvasGo;
-
-            // 防御：场景没有 EventSystem 时补建一个（游戏必有，纯保险）
-            EnsureEventSystem(parent);
-
-            // ---------- ② 主面板 ----------
-            Sprite panelSpr = MakeSlicedSprite(PanelBg, 12, 4);
-            var windowRt = MakeImage("Window", canvasGo.transform, panelSpr, Color.white, Image.Type.Sliced);
-            windowRt.anchorMin = new Vector2(1f, 0.5f);
-            windowRt.anchorMax = new Vector2(1f, 0.5f);
-            windowRt.pivot = new Vector2(1f, 0.5f);
-            windowRt.anchoredPosition = new Vector2(-24f, 0f);
-            windowRt.sizeDelta = new Vector2(PANEL_W, PANEL_H);
-            refs.Window = windowRt;
-            SetLayerRecursive(windowRt, layer);
-
-            // ---------- ③ 标题栏 ----------
-            var titleRt = MakeRect("Title", windowRt);
-            titleRt.anchorMin = new Vector2(0f, 1f);
-            titleRt.anchorMax = new Vector2(1f, 1f);
-            titleRt.pivot = new Vector2(0.5f, 1f);
-            titleRt.offsetMin = new Vector2(10f, -48f);
-            titleRt.offsetMax = new Vector2(-10f, 0f);
-
-            refs.NpcLabel = MakeInputField("NpcLabel", titleRt, "NPC 名（回车切换）");
-            var npcRt = UiRects.SelfOf(refs.NpcLabel);
-            npcRt.anchorMin = new Vector2(0f, 0f);
-            npcRt.anchorMax = new Vector2(0f, 1f);
-            npcRt.pivot = new Vector2(0f, 0.5f);
-            npcRt.sizeDelta = new Vector2(190f, 0f);
-            npcRt.anchoredPosition = Vector2.zero;
-
-            refs.CloseButton = MakeClickable("CloseButton", titleRt, "✕");
-            var closeRt = refs.CloseButton.GetComponent<RectTransform>();
-            closeRt.anchorMin = new Vector2(1f, 0f);
-            closeRt.anchorMax = new Vector2(1f, 1f);
-            closeRt.pivot = new Vector2(1f, 0.5f);
-            closeRt.sizeDelta = new Vector2(40f, 0f);
-            closeRt.anchoredPosition = Vector2.zero;
-
-            // ⚙ 配置面板入口（CloseBtn 左侧；点击 → ConfigPanelOpener，由 ModMain 订阅事件接线）
-            refs.ConfigButton = MakeClickable("ConfigButton", titleRt, "⚙");
-            var cfgBtnRt = refs.ConfigButton.GetComponent<RectTransform>();
-            cfgBtnRt.anchorMin = new Vector2(1f, 0f);
-            cfgBtnRt.anchorMax = new Vector2(1f, 1f);
-            cfgBtnRt.pivot = new Vector2(1f, 0.5f);
-            cfgBtnRt.sizeDelta = new Vector2(40f, 0f);
-            cfgBtnRt.anchoredPosition = new Vector2(-44f, 0f);
-
-            // ---------- ④ 消息滚动区 ----------
-            Sprite scroBgSpr = MakeSlicedSprite(ScrollBg, 8, 3);
-            var scrollRt = MakeImage("ChatScroll", windowRt, scroBgSpr, Color.white, Image.Type.Sliced);
-            scrollRt.anchorMin = new Vector2(0f, 0f);
-            scrollRt.anchorMax = new Vector2(1f, 1f);
-            scrollRt.offsetMin = new Vector2(10f, 54f);
-            scrollRt.offsetMax = new Vector2(-10f, -58f);
-            var scroll = scrollRt.gameObject.AddComponent<ScrollRect>();
-            scroll.horizontal = false;
-            scroll.vertical = true;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
-            scroll.scrollSensitivity = 30f;
-            refs.Scroll = scroll;
-
-            // Viewport（裁剪）
-            var viewportRt = MakeRect("Viewport", scrollRt);
-            Stretch(viewportRt, 0f, 0f, 0f, 0f);
-            viewportRt.gameObject.AddComponent<RectMask2D>();
-            viewportRt.gameObject.AddComponent<CanvasRenderer>();
-            refs.Viewport = viewportRt;
-
-            // Content（纵向排布）
-            var contentRt = MakeRect("Content", viewportRt);
-            contentRt.anchorMin = new Vector2(0f, 1f);
-            contentRt.anchorMax = new Vector2(1f, 1f);
-            contentRt.pivot = new Vector2(0.5f, 1f);
-            contentRt.sizeDelta = Vector2.zero;
-            contentRt.anchoredPosition = Vector2.zero;
-            var vlg = contentRt.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.spacing = 7f;
-            vlg.padding = new RectOffset(6, 6, 4, 4);
-            vlg.childControlWidth = true;      // 行全宽（对齐由行内布局决定）
-            vlg.childControlHeight = true;     // 行高自适应
-            vlg.childForceExpandWidth = true;
-            vlg.childForceExpandHeight = false;
-            var csf = contentRt.gameObject.AddComponent<ContentSizeFitter>();
-            csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-            refs.Content = contentRt;
-
-            // ---------- ⑤ 底部输入栏 ----------
-            var bottomRt = MakeRect("BottomBar", windowRt);
-            bottomRt.anchorMin = new Vector2(0f, 0f);
-            bottomRt.anchorMax = new Vector2(1f, 0f);
-            bottomRt.pivot = new Vector2(0.5f, 0f);
-            bottomRt.offsetMin = new Vector2(10f, 8f);
-            bottomRt.offsetMax = new Vector2(-10f, 47f);
-
-            refs.ChatInput = MakeInputField("ChatInput", bottomRt, "对 NPC 说…");
-            var inputRt = UiRects.SelfOf(refs.ChatInput);
-            inputRt.anchorMin = Vector2.zero;
-            inputRt.anchorMax = Vector2.one;
-            inputRt.offsetMin = Vector2.zero;
-            inputRt.offsetMax = new Vector2(-64f, 0f);
-
-            refs.SendButton = MakeClickable("SendButton", bottomRt, "发送");
-            var sendRt = refs.SendButton.GetComponent<RectTransform>();
-            sendRt.anchorMin = new Vector2(1f, 0f);
-            sendRt.anchorMax = new Vector2(1f, 1f);
-            sendRt.pivot = new Vector2(1f, 0.5f);
-            sendRt.sizeDelta = new Vector2(58f, 0f);
-            sendRt.anchoredPosition = Vector2.zero;
-
-            // ---------- ⑥ 忙态标记 ----------
-            refs.BusyLabel = MakeText("BusyLabel", windowRt, "NPC 回应中…", 14f, TextDim, TextAnchor.UpperRight).gameObject;
-            var busyRt = refs.BusyLabel.GetComponent<RectTransform>();
-            busyRt.anchorMin = new Vector2(1f, 1f);
-            busyRt.anchorMax = new Vector2(1f, 1f);
-            busyRt.pivot = new Vector2(1f, 1f);
-            busyRt.anchoredPosition = new Vector2(-16f, -58f);
-            busyRt.sizeDelta = new Vector2(300f, 24f);
-            refs.BusyLabel.SetActive(false);
-
-            // ---------- ⑦ 行模板（全部藏到 Root 下，inactive，运行时克隆）----------
-            refs.UserTemplate = MakeBubbleTemplate("UserTemplate", refs.Window, UserBubble, TextLight);
-            refs.NpcTemplate = MakeBubbleTemplate("NpcTemplate", refs.Window, NpcBubble, TextDark);
-            refs.StepGroupTemplate = MakeStepGroupTemplate("StepGroupTemplate", refs.Window);
-            refs.SystemTemplate = MakeSystemTemplate("SystemTemplate", refs.Window);
-            refs.DividerTemplate = MakeDividerTemplate("DividerTemplate", refs.Window);
-            foreach (var tpl in new[] { refs.UserTemplate, refs.NpcTemplate, refs.StepGroupTemplate, refs.SystemTemplate, refs.DividerTemplate })
-                tpl.SetActive(false);
-
-            UiKit.AuditSoon(UiRects.Of(refs.Root != null ? refs.Root.transform : parent), "Chat");
-            return refs;
-        }
-
-        // ------------------------------------------------------------------
-        // 组件工厂
-        // ------------------------------------------------------------------
-
-
-
-        /// <summary>创建 Text 并返回其文本组件（调用方用 .gameObject 拿节点）</summary>
-
-        /// <summary>创建「可点」对象：Image（底色）+ Button（onClick 三步写法）+ 子 Text 标签</summary>
-        private static GameObject MakeClickable(string name, Transform parent, string label)
-        {
-            Sprite spr = MakeSlicedSprite(CtrlBg, 8, 3);
-            var rt = MakeImage(name, parent, spr, Color.white, Image.Type.Sliced);
-            var btn = rt.gameObject.AddComponent<Button>();
-            btn.targetGraphic = rt.GetComponent<Image>();
-            var txt = MakeText("Label", rt, label ?? "", 17f, TextLight, TextAnchor.MiddleCenter);
-            Stretch(UiRects.SelfOf(txt), 4f, 0f, 4f, 0f);
-            return rt.gameObject;
-        }
-
-        private static InputField MakeInputField(string name, Transform parent, string placeholder)
-        {
-            Sprite spr = MakeSlicedSprite(CtrlBg, 8, 3);
-            var rt = MakeImage(name, parent, spr, Color.white, Image.Type.Sliced);
-            var img = rt.GetComponent<Image>();
-
-            var txt = MakeText("Text", rt, "", 19f, TextLight, TextAnchor.MiddleLeft);
-            Stretch(UiRects.SelfOf(txt), 10f, 4f, 10f, 4f);
-
-            var ph = MakeText("Placeholder", rt, placeholder ?? "", 19f, TextDim, TextAnchor.MiddleLeft);
-            Stretch(UiRects.SelfOf(ph), 10f, 4f, 10f, 4f);
-
-            var field = rt.gameObject.AddComponent<InputField>();
-            field.textComponent = txt;
-            field.placeholder = ph;
-            return field;
-        }
-
-        private static GameObject MakeBubbleTemplate(string name, Transform parent, Color bg, Color fg)
-        {
-            Sprite spr = MakeSlicedSprite(bg, 14, 6);
-            var rt = MakeImage(name, parent, spr, Color.white, Image.Type.Sliced);
-            rt.GetComponent<Image>().raycastTarget = false;
-            rt.sizeDelta = new Vector2(BubbleMaxWidth, 60f); // 最大宽跟内容区走（11-19），文本在此 wrap
-
-            var txt = MakeText("Text", rt, "", 19f, fg, TextAnchor.MiddleLeft);
-            Stretch(UiRects.SelfOf(txt), 12f, 8f, 12f, 8f);
-            txt.GetComponent<Text>().raycastTarget = false;
-
-            // 高度自适应（宽固定；换行后高度随内容）
-            var csf = rt.gameObject.AddComponent<ContentSizeFitter>();
-            csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-            csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
-            return rt.gameObject;
-        }
-
-        private static GameObject MakeStepGroupTemplate(string name, Transform parent)
-        {
-            var root = MakeRect(name, parent);
-            var group = root.gameObject.AddComponent<VerticalLayoutGroup>();
-            group.spacing = 3f;
-            group.childControlWidth = true;
-            group.childControlHeight = true;
-            group.childForceExpandWidth = true;
-            group.childForceExpandHeight = false;
-
-            // 折叠头（Image + Button，onClick 三步写法）
-            var header = MakeClickable("Header", root, "⚙ 正在行动…");
-            var headerRt = header.GetComponent<RectTransform>();
-            Stretch(headerRt, 0f, 0f, 0f, 0f);
-            headerRt.sizeDelta = new Vector2(0f, 30f);
-            foreach (var t in header.GetComponentsInChildren<Text>(true))
-            {
-                t.fontSize = 15;
-                t.color = Color.black;
-                t.fontStyle = FontStyle.Bold;
-            }
-
-            // 内容容器（默认收起）
-            var body = MakeRect("Body", root);
-            var bodyGroup = body.gameObject.AddComponent<VerticalLayoutGroup>();
-            bodyGroup.spacing = 3f;
-            bodyGroup.childControlWidth = true;
-            bodyGroup.childControlHeight = true;
-            bodyGroup.childForceExpandWidth = true;
-            bodyGroup.childForceExpandHeight = false;
-            bodyGroup.padding = new RectOffset(14, 14, 4, 4);
-            body.gameObject.SetActive(false);
-            return root.gameObject;
-        }
-
-        private static GameObject MakeSystemTemplate(string name, Transform parent)
-        {
-            var txt = MakeText(name, parent, "", 15f, TextDim, TextAnchor.MiddleCenter);
-            return txt.gameObject;
-        }
-
-        private static GameObject MakeDividerTemplate(string name, Transform parent)
-        {
-            var txt = MakeText(name, parent, "", 13f, new Color(0.45f, 0.47f, 0.55f, 0.9f), TextAnchor.MiddleCenter);
-            return txt.gameObject;
-        }
-
-        /// <summary>
-        /// 「↓ N条新消息」浮动钮（10-22 UI 批次）：上翻历史时新回复零提示的问题件。
-        /// 挂在滚动区下沿居中，**默认隐藏**——显隐/文案全由 `ChatWindow` 的跟随状态机驱动。
-        /// AB 预制件里没有这个节点 ⇒ 运行时新建（通讯录行内 ✕ 同款双版共用路径）。
-        /// 回调不在这挂（Builder 不订阅事件的老分工）：`ChatWindow` 拿到返回件后自行
-        /// ClickUtils.Attach（IL2CPP 三步写法在调用方）。
-        /// </summary>
-        public static GameObject MakeNewMsgButton(Transform parent, out Text label)
-        {
-            label = null;
-            if (parent == null) return null;
-            var rt = MakeImage("NewMsgBtn", parent, MakeSlicedSprite(Theme.DarkCtrlBgActive, 24, 10),
-                               Theme.DarkCtrlBgActive, Image.Type.Sliced);
-            rt.anchorMin = new Vector2(0.5f, 0f);
-            rt.anchorMax = new Vector2(0.5f, 0f);
-            rt.pivot = new Vector2(0.5f, 0f);
-            rt.sizeDelta = new Vector2(150f, 30f);
-            rt.anchoredPosition = new Vector2(0f, 10f);
-            rt.gameObject.AddComponent<Button>();
-            var txt = MakeText("Label", rt, "↓ 新消息", 13f, Theme.DarkTextLight, TextAnchor.MiddleCenter);
-            var lrt = UiRects.SelfOf(txt);
-            if (lrt != null)
-            {
-                lrt.anchorMin = Vector2.zero;
-                lrt.anchorMax = Vector2.one;
-                lrt.offsetMin = Vector2.zero;
-                lrt.offsetMax = Vector2.zero;
-            }
-            label = txt;
-            rt.gameObject.SetActive(false);
-            return rt.gameObject;
-        }
-
         // ------------------------------------------------------------------
         // 工具（建节点/拉伸/设层/找节点 已收进 UI/UiKit.cs）
         // ------------------------------------------------------------------
@@ -348,6 +34,42 @@ namespace AgentLoopBridge
         /// 结果缓存为静态字段，避免每帧/每模板克隆都重新查找。
         /// </summary>
         private static Font _sharedFont;
+        private static Font _readableFallback;
+
+        /// <summary>信息文字继承同一面板已验证的正文字体；旧模板或缺字才选 Windows 中文无衬线。
+        /// 不先在整个场景捞任意 Text，否则可能捞中标题用的书法字体。</summary>
+        public static Font ResolveReadableFont(Text bodySample)
+        {
+            if (bodySample != null && SupportsChinese(bodySample.font)) return bodySample.font;
+            if (_readableFallback != null) return _readableFallback;
+            foreach (string name in new[] { "Microsoft YaHei UI", "Microsoft YaHei", "DengXian", "SimHei" })
+            {
+                try
+                {
+                    Font candidate = Font.CreateDynamicFontFromOSFont(name, 20);
+                    if (!SupportsChinese(candidate)) continue;
+                    _readableFallback = candidate;
+                    return candidate;
+                }
+                catch { }
+            }
+            return bodySample != null && bodySample.font != null ? bodySample.font : ResolveSharedFont();
+        }
+
+        private static bool SupportsChinese(Font font)
+        {
+            try { return font != null && font.HasCharacter('中') && font.HasCharacter('道') && font.HasCharacter('伴'); }
+            catch { return false; }
+        }
+
+        /// <summary>只改这棵运行时文字树的字体；原有字号、颜色、粗细、折叠布局不动。</summary>
+        public static void ApplyReadableFont(GameObject root, Font font)
+        {
+            if (root == null || font == null) return;
+            var texts = root.GetComponentsInChildren<Text>(true);
+            for (int i = 0; i < texts.Length; i++)
+                if (texts[i] != null && texts[i].font != font) texts[i].font = font;
+        }
 
         public static Font ResolveSharedFont()
         {
