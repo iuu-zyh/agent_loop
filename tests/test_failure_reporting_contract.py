@@ -145,7 +145,7 @@ def test_config_panel_diagnosis_is_sticky_second_line():
     )
 
     # 粘性机制：SetStatus 必须走 RenderStatus（两行拼接），而不是直接赋值
-    m = re.search(r'private void SetStatus\(string msg, (?:int|byte) \w+\)\s*\{(.*?)\n        \}', src, re.S)
+    m = re.search(r'private void SetStatus\(string msg, StatusKind kind\)\s*\{(.*?)\n        \}', src, re.S)
     assert m, "SetStatus 没找到"
     assert "RenderStatus()" in m.group(1), (
         "SetStatus 又直接写 StatusLabel 了 —— 诊断第二行会被每次操作顶掉（回到完全静默）"

@@ -246,14 +246,17 @@ def test_set_session_index_fills_both_columns_separately():
       会永远是空表 ⇒ `LastInteract` 退回到 mtime ⇒ **表现与没修完全一致**，
       而所有"字段名出现过"的断言都还是绿的。这是最危险的假绿形态。
     """
-    body = _strip_csharp_comments(_body(_read(STORE_SRC), "public static void SetSessionIndex("))
-    assert "_sessionsLast.Clear();" in body, "SetSessionIndex 没清 mtime 列（旧值残留）"
-    assert "_serverLast.Clear();" in body, "SetSessionIndex 没清 last 列（旧值残留）"
-    assert re.search(r"_sessionsLast\[kv\.Key\]\s*=\s*kv\.Value", body), "mtime 列没被填"
-    assert re.search(r"_serverLast\[kv\.Key\]\s*=\s*kv\.Value", body), "last 列没被填"
-    # 两个 for 循环各自绑定自己那一列 —— 写成同一个循环就会串列
-    assert body.count("foreach (var kv in") == 2, \
-        "两列应当各自一个 foreach（共用一个循环就说明串列了）"
+    src = _read(STORE_SRC)
+    body = _strip_csharp_comments(_body(src, "public static void SetSessionIndex("))
+    assert re.search(r"foreach \(var kv in mtimes\).*?sessions\[kv\.Key\]\s*=\s*kv\.Value", body, re.S)
+    assert re.search(r"foreach \(var kv in lasts\).*?server\[kv\.Key\]\s*=\s*kv\.Value", body, re.S)
+    assert body.count("foreach (var kv in") == 2
+    assert "ReplaceMap(_sessionsLast, sessions);" in body
+    assert "ReplaceMap(_serverLast, server);" in body
+    assert body.index("ReplaceMap(_serverLast, server);") < body.index("Fire();")
+    replace = _strip_csharp_comments(_body(src, "private static void ReplaceMap"))
+    assert re.search(r"(\w+)\.Clear\(\);", replace), "replace map must discard old entries"
+
 
 
 def test_duty_reads_the_last_field_from_list_sessions():
