@@ -50,6 +50,7 @@ namespace AgentLoopBridge
     {
         private ChatWindow _window;
         private ChatPresenter _presenter;
+        private string _personaUnitId;
 
         // IL2CPP 硬约束（官方 Example.cs 实证「必须有这行代码，否则 MonoBehaviour 无法 AddComponent」）：
         // 缺此构造 → RegisterTypeInIl2Cpp NRE，半途注入毒化 il2cpp 类型系统 → 登录 UI 原生崩溃
@@ -383,7 +384,8 @@ namespace AgentLoopBridge
                     _presenter.Init(_window, client);
                 }
                 // 标题栏 ⚙ → 对话内配置仅该Npc+全局（过滤由 ConfigPresenter+prompt_files 完成）
-                _window.ConfigClicked += () => ConfigPanelOpener.Toggle(_window.CurrentNpcId);
+                _window.ConfigClicked += () => ConfigPanelOpener.Toggle(_window.CurrentNpcId,
+                    _window.IsRoomMode ? null : _personaUnitId, allowNpcPanel: false);
                 FillPlayerName();   // 装配即填玩家名：F9 直开窗（无 unit 上下文）也有名字
                 // 定案（"对话窗打不开"事故）：不再初始隐藏——旧 `_window.Close` 会
                 // ①根 OFF 打断 UIMgr 的 Canvas 激活流程（enabled=False 恒定 → 窗口永不可见）；
@@ -432,6 +434,7 @@ namespace AgentLoopBridge
                     return false;
                 }
                 gameObject.SetActive(true);
+                _personaUnitId = unit != null && !guessed ? (string)unit.data.unitData.unitID : null;
                 // npc_id 统一发中文名（Python 侧会话/人设以中文名为键）；GetName 失败回退 unitID
                 string npcId = "";
                 if (unit != null)
@@ -489,6 +492,7 @@ namespace AgentLoopBridge
                 }
                 string id = (npcId ?? "").Trim();
                 if (string.IsNullOrEmpty(id)) return false;
+                _personaUnitId = null;
                 gameObject.SetActive(true);
                 ModMain.P("[AbChatPanel] OpenForName: npc=" + id + " unitId=" + (unitId ?? "-")
                           + "（无真身路径：死者/失效条目）");

@@ -297,6 +297,8 @@ class WsServer:
             # 异步应答：接收循环不被处理耗时阻塞（对称于 player_message 的异步转推）；
             # handler 抛异常转 ok:false 错误帧，绝不打断接收循环
             try:
+                if method == "extension_tools_sync" and self._conn is not websocket:
+                    raise ConnectionError("扩展清单来自已替换的连接")
                 data = await self._request_handler(method, params)
                 frame: Dict[str, Any] = {"type": "response", "req_id": rid, "ok": True, "data": data}
             except Exception as e:
@@ -452,6 +454,9 @@ class WsServer:
 
         已经 done 的 future 跳过（心跳槽可能刚被正常应答填过）。
         """
+        from ..tools.extensions import clear
+        if self._conn is None:
+            clear()
         if not self._pending:
             return
         n = len(self._pending)
@@ -511,6 +516,10 @@ class WsServer:
                 _rpc_slow_ms = None
             with log_setup.stage(f"rpc.{method}", slow_ms=_rpc_slow_ms):
                 resp = await self._await_response(fut, req_id, limit, method)
+        except asyncio.CancelledError:
+            self._pending.pop(req_id, None)
+            self._beat_seq.pop(req_id, None)
+            raise
         except asyncio.TimeoutError:
             self._pending.pop(req_id, None)
             self._beat_seq.pop(req_id, None)
@@ -699,6 +708,7 @@ class ChatHub:
         # 为什么需要它：回包过去不带任何身份，"旧档的名单"与"新档的名单"是两个**无法区分**的
         # 合法答案，谁最后到就信谁。判废在 C# 侧（`ContactDuty.WorldMatches`）。
         self._world_epoch = 0
+        self._extension_epoch = 0
         # 投递/调度/跑轮全在 `room_flow.RoomFlow`（它不 import 本模块，依赖由这里注入）。
         self._room_locks: Dict[str, asyncio.Lock] = {}
         # 落账短锁：与 room_lock 是两把不同的锁，各管一段（见 `_say_lock_for`）。
@@ -1823,6 +1833,14 @@ class ChatHub:
             log.info("shutdown 已受理：0.6s 后退出进程")
             return {"bye": True}
         p = params or {}
+        if method in {"extension_memory_read", "extension_memory_append", "extension_persona_commit"}:
+            from .extension_memory import handle
+            return await handle(self, method, p)
+        if method == "extension_tools_sync":
+            from ..tools.extensions import replace_snapshot
+            if p.get("protocol") != 1:
+                raise ValueError("扩展工具协议版本不兼容")
+            return replace_snapshot(p.get("tools"))
         if method == "world_hello":
             # 连接建立时 C# 补发的存档身份（09-18）。为什么需要它：`world_id` 只活在
             # Python 进程内存里（**故意不落盘**——存一个过期的存档身份比没有更危险），
@@ -2031,6 +2049,7 @@ class ChatHub:
             log.info("save_happened：固化 %d 个 agent 会话（存档 %s）", n, self._world_tag())
             return {"flushed": n, "discarded": dropped}
         if method == "load_happened":
+            self._extension_epoch += 1
             # 进世界事件（存档语义）：C# 钩子 EGameType.IntoWorld 触发（读档/新建皆走）。
             # 世界（重）载 = 未固化增量全部丢弃 + 所有活/冻 agent 销毁；之后 open_chat
             # 从 jsonl（上次 flush 状态）恢复，即「读档 = 回到存档时刻」。

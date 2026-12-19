@@ -34,6 +34,7 @@
   <ItemGroup>
     <!-- 被测源码：与模组编译的是**同一个文件**，不是副本 -->
     <Compile Include="..\..\contacts\ContactStore.cs" />
+    <Compile Include="..\..\contacts\ContactCategoryCore.cs" />
   </ItemGroup>
 
 </Project>

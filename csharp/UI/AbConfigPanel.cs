@@ -260,7 +260,7 @@ namespace AgentLoopBridge
         /// F11 / ⚙ 统一开关：懒创建兜底（进世界探测已建，此处兜底重建场景）→ 常驻体显隐
         /// （Hide 即关，不销毁；重开 ShowPanel 刷新）。npcId空=全量，非空=仅该Npc（对话内⚙）。
         /// </summary>
-        public static bool HandleToggle(string npcId = null)
+        public static bool HandleToggle(string npcId = null, string unitId = null, bool allowNpcPanel = true)
         {
             string n = (npcId ?? "").Trim();
             try
@@ -285,12 +285,12 @@ namespace AgentLoopBridge
                 if (open)
                 {
                     // 已开：带 Npc 切该 Npc 并刷新（对话内⚙），空 Npc 则关（F11）
-                    if (n.Length > 0) { r._presenter.ShowPanel(n); r.transform.SetAsLastSibling(); }
+                    if (n.Length > 0) { r._presenter.ShowPanel(n, unitId, allowNpcPanel); r.transform.SetAsLastSibling(); }
                     else { r._presenter.HidePanel(); _current = null; return true; }
                 }
                 else
                 {
-                    r._presenter.ShowPanel(n);
+                    r._presenter.ShowPanel(n, unitId, allowNpcPanel);
                     // 提到兄弟最上层：否则被后 SetAsLastSibling 的对话窗压住（对话⚙开配置场景）
                     r.transform.SetAsLastSibling();
                 }

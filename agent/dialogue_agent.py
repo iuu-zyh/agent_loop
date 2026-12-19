@@ -1519,7 +1519,7 @@ class DialogueAgent:
             await self._emit_step({"kind": "text", "text": result.text, "turn": turn, "step": step})
         # 分发工具：仍归 Agent/Tools（bridge 执行，LLM 保持无副作用）
         if result.tool_calls:
-            return await self._execute_tool_calls(result.tool_calls, turn, step)
+            return await self._execute_tool_calls(result.tool_calls, turn, step, assembly.get("extension_tools", {}))
         return {"kind": "completed"}
 
     async def _emit_compact_summary(self, turn: int) -> None:
@@ -1659,58 +1659,62 @@ class DialogueAgent:
             # 观察者（WS 推送）失败 = UI 少一段流；不能拖垮回合，但要留痕（否则 UI 空窗无从解释）
             log.debug("step 观察者推送失败（kind=%s）", (info or {}).get("kind"), exc_info=True)
 
-    async def _execute_tool_calls(self, tool_calls: List[Dict[str, Any]], turn: int, step: int):
+    async def _execute_tool_calls(self, tool_calls: List[Dict[str, Any]], turn: int, step: int, extension_snapshot=None):
         """纯工具执行：只做 tool/call → bridge → tool/result，不再落 assistant（调用方已落）"""
+        from ..tools import extensions
+        if extension_snapshot is None:
+            extension_snapshot = extensions.snapshot()
         async def _one(tc: Dict[str, Any]):
             name = tc["name"]
             args = dict(tc.get("arguments", {}))
-            # ★ 模型自带的 harness 专用键（`*_id` / `initiator*`）**一律抹掉**再注入。
-            #   理由：C# 侧 id 优先于名字，模型一旦自己写了一个 id，它就会压过它自己写的
-            #   名字，而失败形态是"落到另一个人身上、success 仍为真"（静默错人）。
-            #   这些键不在任何 schema 里，正常模型不会写；清掉是纯收紧。
-            try:
-                from ..tools.registry import REGISTRY
-                _stripped = unit_refs.strip_reserved_args(args, reserved=REGISTRY.reserved_arg_keys())
-                if _stripped:
-                    log.warning("工具 %s：模型自带了 harness 专用参数 %s，已抹掉重建",
-                                name, "、".join(_stripped))
-            except Exception:
-                pass
-            # 注入 initiator：发起方恒为当前对话 NPC（Agent.id），C# 以此当 actor，target 已删
-            try:
-                if "initiator" not in args:
-                    args["initiator"] = self.id
-                # ★ `initiator_id`：同一件事的**精确身份**（发起方自己的 unitID）。
-                #   它**不来自模型**（不在任何工具 schema 里，模型从来看不到它），
-                #   所以"模型侧只出现中文名"这条纪律完全不受影响。
-                #   C# 拿到它就走 `ResolveEx(name, id)` 的 ②unitID精确 分支 —— 从此
-                #   "发起方是谁"不再按名猜（重名时猜错**不报错、不缺字段**，只是把动作
-                #   落到另一个人身上）。
-                #   来源：群聊 = 该群的身份表；单聊 = `open_chat` 时 C# 告知的。
-                #   取不到就**不发这个键** —— 缺失 = 回落按名，与改动前逐字一致。
-                # ★ 09-28 修（真机「未找到发起方 管星贤」）★
-                #   会话没记住自己的身份时补查**世界级名字→id 表**。为什么会有这种会话：
-                #   主动传音 / 剧情窗这条入口**不经过** `open_chat`（那里 C# 才随请求
-                #   带 unit_id），所以 `agent.unit_id` 恒空 —— 而这条注入线原先**只读
-                #   `self.unit_id`**，明明表里有 `管星贤 → 8DQUkF` 也没用上（而
-                #   `target/seller/buyer` 那条线是查表的 ⇒ 同一会话里"对别人"有 id、
-                #   "对自己"没有，这个不对称就是病根）。
-                #   这里复用 `_lookup_unit_id` —— 与指人参数**同一个查表口、同一口径**
-                #   （"永不猜"：表里没有仍是空串 ⇒ 不注入 ⇒ C# 回落按名，逐字同旧行为）。
-                uid = self._unit_id()
-                if not uid:
-                    uid = self._lookup_unit_id(self.id)
-                    if uid:
-                        log.info("发起方身份取自名字映射表：%s → %s（本会话未建立自身身份）",
-                                 self.id, uid)
-                if uid and "initiator_id" not in args:
-                    args["initiator_id"] = uid
-            except Exception:
-                pass
-            # ★ 指人参数的**精确身份**（模型看不到 `<键>_id`）：`target/seller/buyer`
-            #   从临时局部映射表翻出来。表里有就注入、没有就不注入（C# 回落按名）。
-            #   放在闸门**之前**：闸门的判据吃的是中文名（本函数不改正名，只拆显示名信封）。
-            self._inject_person_ids(name, args)
+            if not name.startswith("ext_"):
+                # ★ 模型自带的 harness 专用键（`*_id` / `initiator*`）**一律抹掉**再注入。
+                #   理由：C# 侧 id 优先于名字，模型一旦自己写了一个 id，它就会压过它自己写的
+                #   名字，而失败形态是"落到另一个人身上、success 仍为真"（静默错人）。
+                #   这些键不在任何 schema 里，正常模型不会写；清掉是纯收紧。
+                try:
+                    from ..tools.registry import REGISTRY
+                    _stripped = unit_refs.strip_reserved_args(args, reserved=REGISTRY.reserved_arg_keys())
+                    if _stripped:
+                        log.warning("工具 %s：模型自带了 harness 专用参数 %s，已抹掉重建",
+                                    name, "、".join(_stripped))
+                except Exception:
+                    pass
+                # 注入 initiator：发起方恒为当前对话 NPC（Agent.id），C# 以此当 actor，target 已删
+                try:
+                    if "initiator" not in args:
+                        args["initiator"] = self.id
+                    # ★ `initiator_id`：同一件事的**精确身份**（发起方自己的 unitID）。
+                    #   它**不来自模型**（不在任何工具 schema 里，模型从来看不到它），
+                    #   所以"模型侧只出现中文名"这条纪律完全不受影响。
+                    #   C# 拿到它就走 `ResolveEx(name, id)` 的 ②unitID精确 分支 —— 从此
+                    #   "发起方是谁"不再按名猜（重名时猜错**不报错、不缺字段**，只是把动作
+                    #   落到另一个人身上）。
+                    #   来源：群聊 = 该群的身份表；单聊 = `open_chat` 时 C# 告知的。
+                    #   取不到就**不发这个键** —— 缺失 = 回落按名，与改动前逐字一致。
+                    # ★ 09-28 修（真机「未找到发起方 管星贤」）★
+                    #   会话没记住自己的身份时补查**世界级名字→id 表**。为什么会有这种会话：
+                    #   主动传音 / 剧情窗这条入口**不经过** `open_chat`（那里 C# 才随请求
+                    #   带 unit_id），所以 `agent.unit_id` 恒空 —— 而这条注入线原先**只读
+                    #   `self.unit_id`**，明明表里有 `管星贤 → 8DQUkF` 也没用上（而
+                    #   `target/seller/buyer` 那条线是查表的 ⇒ 同一会话里"对别人"有 id、
+                    #   "对自己"没有，这个不对称就是病根）。
+                    #   这里复用 `_lookup_unit_id` —— 与指人参数**同一个查表口、同一口径**
+                    #   （"永不猜"：表里没有仍是空串 ⇒ 不注入 ⇒ C# 回落按名，逐字同旧行为）。
+                    uid = self._unit_id()
+                    if not uid:
+                        uid = self._lookup_unit_id(self.id)
+                        if uid:
+                            log.info("发起方身份取自名字映射表：%s → %s（本会话未建立自身身份）",
+                                     self.id, uid)
+                    if uid and "initiator_id" not in args:
+                        args["initiator_id"] = uid
+                except Exception:
+                    pass
+                # ★ 指人参数的**精确身份**（模型看不到 `<键>_id`）：`target/seller/buyer`
+                #   从临时局部映射表翻出来。表里有就注入、没有就不注入（C# 回落按名）。
+                #   放在闸门**之前**：闸门的判据吃的是中文名（本函数不改正名，只拆显示名信封）。
+                self._inject_person_ids(name, args)
             call_id = tc.get("id") or _new_id()
             # 落 tool/call（非 surface，derive 不投影）
             self.session.append("tool/call", {"turn": turn, "step": step, "callId": call_id, "name": name, "arguments": json.dumps(args, ensure_ascii=False)})
@@ -1730,7 +1734,7 @@ class DialogueAgent:
                     from ..tools.registry import REGISTRY
                     # no_tools_turn拦全部；speech_only_turn（忙碌）只拦动作（按注册表 kind，
                     # 扩展动作工具注册即自动纳入忙碌闸，不必手改清单）
-                    _blocked = self.no_tools_turn or name in REGISTRY.action_tools()
+                    _blocked = self.no_tools_turn or name in REGISTRY.action_tools() or extensions.is_action(name)
                 except Exception:
                     _blocked = self.no_tools_turn
                 if _blocked:
@@ -1760,7 +1764,15 @@ class DialogueAgent:
             _shape_err = ""
             try:
                 from ..tools.schemas import shape_error as _shape_error
-                _shape_err = _shape_error(name, args)
+                if name.startswith("ext_"):
+                    entry = extension_snapshot.get(name)
+                    current = extensions.get(name)
+                    if not entry or not current or entry["registration"] != current["registration"]:
+                        _shape_err = "扩展工具已撤销或发生变更，请根据当前工具表重新决策"
+                    else:
+                        _shape_err = extensions.argument_error(entry, args)
+                else:
+                    _shape_err = _shape_error(name, args)
             except Exception:
                 log.debug("工具参数结构自检异常（按合格放行）：%s", name, exc_info=True)
             if _shape_err:
@@ -1827,7 +1839,12 @@ class DialogueAgent:
                         with log_setup.stage(f"tool.{name}", turn=turn, step=step):
                             # npc_id 随帧带：C# 侧据此把"动作完成"归属到本 NPC →
                             # 同格动作完成时自动打开对话 UI（ActionWatcher）
-                            res = self.bridge.call_tool(name, args, npc_id=self.id)
+                            if name.startswith("ext_"):
+                                res = self.bridge.call_extension_tool(
+                                    extension_snapshot[name], args, npc_id=self.id,
+                                    unit_id=self._unit_id() or self._lookup_unit_id(self.id), call_id=call_id)
+                            else:
+                                res = self.bridge.call_tool(name, args, npc_id=self.id)
                             if asyncio.iscoroutine(res):
                                 res = await res
                     finally:

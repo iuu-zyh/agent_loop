@@ -378,7 +378,7 @@ namespace AgentLoopBridge
             try { snap["power"] = FormulaTool.UnitPower.TotalPower(wub.data); } catch { try { snap["power"] = pd.attack; } catch { } } // 战力=属性+技能+道具综合(UnitPower.TotalPower)
 
             snap["hobby"] = HobbyNames(wub);
-            // 道号（身份）：GetAppellationID() 首个 id -> ConfAppellationTitleBase.GetItem(id).name（反编实锤）
+            // 道号（身份）：GetAppellationID() 全部 id -> ConfAppellationTitleBase.GetItem(id).name（反编实锤）
             try
             {
                 var at = ud.appellationTitle;
@@ -387,21 +387,40 @@ namespace AgentLoopBridge
                     var ids = at.GetAppellationID();
                     if (ids != null && ids.Count > 0)
                     {
-                        string tid = ids[0].ToString();
-                        snap["title_id"] = tid;
-                        string titleName = "";
-                        try
+                        var titles = new JArray();
+                        var seen = new HashSet<int>();
+                        for (int i = 0; i < ids.Count; i++)
                         {
-                            int idNum;
-                            if (int.TryParse(tid, out idNum))
+                            try
                             {
-                                var item = g.conf.appellationTitle.GetItem(idNum);
-                                if (item != null) titleName = item.name;
-                                if (!string.IsNullOrEmpty(titleName)) try { titleName = GameTool.LS(titleName); } catch { }
+                                if (!int.TryParse(ids[i].ToString(), out int id) || id <= 0 || !seen.Add(id)) continue;
+                                var row = new JObject { ["id"] = id };
+                                titles.Add(row);
+                                var item = g.conf.appellationTitle.GetItem(id);
+                                if (item == null) continue;
+                                void ReadText(string key, string raw)
+                                {
+                                    if (string.IsNullOrWhiteSpace(raw)) return;
+                                    string value = raw;
+                                    try { value = GameTool.LS(raw); } catch { }
+                                    if (string.IsNullOrWhiteSpace(value)) value = raw;
+                                    if (value == raw && System.Text.RegularExpressions.Regex.IsMatch(raw, @"^[a-zA-Z_]+[a-zA-Z_0-9.]*[0-9]+$")) return;
+                                    row[key] = value.Trim();
+                                }
+                                ReadText("name", item.name);
+                                ReadText("desc", item.desc);
+                                ReadText("tips", item.tips);
+                                ReadText("gain_desc", item.gainDesc);
+                                // 旧接口保留第一个能解析的名称和对应编号。
+                                if (snap["title"] == null && row["name"] != null)
+                                {
+                                    snap["title_id"] = id.ToString();
+                                    snap["title"] = row["name"];
+                                }
                             }
+                            catch { } // 单条配置缺失不影响后续道号
                         }
-                        catch { }
-                        snap["title"] = string.IsNullOrEmpty(titleName) ? "[待真机]道号名(id=" + tid + ")" : titleName;
+                        snap["titles"] = titles;
                     }
                 }
             }

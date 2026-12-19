@@ -807,6 +807,17 @@ def test_t14b_missing_resolved_is_unknown_not_dead():
 
 # ------------------------------------------------- T15 道号（公开称谓 + 占位串过滤）
 
+def test_all_titles_on_both_sides():
+    sp = SystemPrompt()
+    rows = [{"name": "甲君", "desc": "甲说明"}, {"name": "乙君", "tips": "乙提示", "gain_desc": "乙条件"}]
+    ctx = sp.format_l1_context("林婉清", {"titles": rows, "relations": {"player": {"name": "韩立", "titles": [{"name":"丙君"}, {"name":"丁君", "desc":"丁说明"}]}}})
+    assert all(x in ctx["self"] for x in ("甲君", "甲说明", "乙君", "乙提示", "乙条件"))
+    assert "丙君" not in ctx["self"]
+    assert all(x in ctx["player"] for x in ("丙君", "丁君", "丁说明"))
+    assert "乙君" not in ctx["player"]
+    assert "乙提示" in sp.format_other_segment({"name":"同席者", "titles":rows})
+
+
 def test_t15_title_rendered_and_placeholder_filtered():
     """道号是**公开称谓**（旁人就这么叫他），要写；但 `[待真机]` 诊断占位串绝不能进上下文。"""
     sp = SystemPrompt()
@@ -855,7 +866,7 @@ def test_t16_personality_rendered_with_annotation():
 # `raw.others[]` 的**完整契约**：左边是 C# 发的，右边是 Python 认的，必须一模一样。
 _OTHERS_CONTRACT_KEYS = {
     "id", "resolved", "name",
-    "sex", "race", "realm", "sect", "age", "title",
+    "sex", "race", "realm", "sect", "age", "title", "titles",
     "beauty_label", "reputation_label", "personality",
     "mood", "point", "relation", "intim", "same_grid",
 }

@@ -472,6 +472,11 @@ def judge_proposal(name: str, args: Dict[str, Any], *, caller: str, members: Seq
     # 经注册表按 room_policy 处置：direct=照常走（内置 movement/world_ai_action/只读等），
     # block=群里拦下（扩展动作工具未声明放开时的保守默认，绝不绕过同意直接改世界）。
     from ..tools.registry import REGISTRY, ROOM_BLOCK
+    if REGISTRY.get(name) is None:
+        from ..tools import extensions
+        entry = extensions.get(name)
+        if entry and entry["read_only"]:
+            return ("pass", None, None)
     if REGISTRY.room_policy(name) == ROOM_BLOCK:
         return ("block", None, "这个动作在群聊里暂不支持（涉及他方同意，请单独与对方相处时再提）。")
     return ("pass", None, None)

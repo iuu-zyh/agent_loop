@@ -21,10 +21,16 @@ def test_flat_src_strips_only_split_classes():
     """只抹 `SPLIT_CLASSES` 的前缀；别的层/别的独立类原样保留。"""
     flat = _cs_tools.flat_src()
     for cls in _cs_tools.SPLIT_CLASSES:
-        assert f"{cls}." not in flat, f"flat_src 没抹掉 {cls}.（跨类调用断言会落空）"
+        assert not re.search(r"(?<![\w.])" + re.escape(cls) + r"\.", flat), \
+            f"flat_src 没抹掉 {cls}.（跨类调用断言会落空）"
     # 独立类必须保留 —— 抹掉它们等于把"调了谁"也抹了
     for keep in ("TeamBattleFollowup.", "UnitSnapshot.", "UnitLookup.", "DramaGate."):
         assert keep in flat, f"flat_src 把 {keep} 也抹了（它不属于 ToolExecutor 拆分面）"
+
+
+def test_flat_src_preserves_independent_class_with_split_class_suffix():
+    assert _cs_tools.flat_src("ToolRegistryCore.Execute(); ExtensionToolRegistryCore.Fail();") == \
+        "Execute(); ExtensionToolRegistryCore.Fail();"
 
 
 def test_tool_src_keeps_the_real_prefixes():

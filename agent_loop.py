@@ -187,6 +187,13 @@ class AgentLoop:
         # 出处登记：记下"这个账本是在哪个存档命名空间里读/建出来的"（`flush_all` 按它对账）。
         # 冻结舱复活（上面的提前 return）不改它 —— 同一个对象，出处本来就该是原来那个。
         self._namespace[npc_id] = self.world_id or ""
+        namespace = self.world_id or ""
+        def shared_persona():
+            if not agent.unit_id or namespace != (self.world_id or "") or not self.player_unit_id:
+                return ""
+            from .session.extension_persona import prompt_text
+            return prompt_text(agent, str(self.player_unit_id), self.system_prompt._personas_root)
+        self.system_prompt.bind_persona_provider(npc_id, shared_persona)
         # 懒首落：空账本不写盘——开窗激活（open_chat）即 create，浏览式开关窗不该留
         # header-only 残文件（list_sessions 按 mtime 排「最近」会被污染）；有事件后由 dispose 落盘。
         if not is_resume and sess.log:

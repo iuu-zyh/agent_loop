@@ -88,9 +88,12 @@ namespace AgentLoopBridge
                 string prealm = "", psect = "";
                 string psex = "";   // 玩家性别（UnitSexType → 男/女）；L1 玩家段成文要按性别选代词
                 JToken pbeauty = null, prepu = null, pmood = null;
+                JToken ptitles = null;
+                JToken ptitle = null;   // 玩家道号：与 NPC 同款 appellationTitle 读法，进 raw.relations.player.title
                 // 玩家气运（09-26）：从 psnap 的 brief 门控里取出，供 raw.relations.player.luck。
                 // 必须提到 try 外声明 —— psnap 是那个块里的局部变量，而 raw 组装在外层作用域。
                 JToken pluck = null;
+                bool playerAdult = false;
                 try
                 {
                     playerName = player.data.unitData.propertyData.GetName();
@@ -107,8 +110,11 @@ namespace AgentLoopBridge
                     psect = (string)psnap["sect"] ?? "";
                     psex = (string)psnap["sex"] ?? "";   // ★09-13：原先没取——raw.self.sex 一直有，玩家段却恒缺性别
                     pmood = psnap["mood"];
+                    ptitle = psnap["title"];
+                    ptitles = psnap["titles"];
                     // 玩家气运（09-26）：brief 门控本就含 luck —— 取出来供 raw.relations.player.luck
                     pluck = psnap["luck"];
+                    playerAdult = psnap["age"]?.Type == JTokenType.Integer && (int)psnap["age"] >= 18;
                     string bl = UnitSnapshot.BeautyLabel(player);
                     string rl = UnitSnapshot.ReputationLabel(player);
                     if (!string.IsNullOrEmpty(bl)) pbeauty = bl;
@@ -195,6 +201,8 @@ namespace AgentLoopBridge
                     ["race"] = race,
                     ["realm"] = realm,
                     ["sect"] = sect,
+                    ["sect_post"] = SectPost(wub),
+                    ["is_adult"] = snap["age"]?.Type == JTokenType.Integer && (int)snap["age"] >= 18,
                     ["sect_id"] = snap["sect_id"],
                     ["beauty"] = snap["beauty"],
                     // 容貌/声名的**档位词**：与下方玩家段的 beauty/reputation 用同一套
@@ -216,7 +224,7 @@ namespace AgentLoopBridge
                     ["health"] = HealthOf(pd),
                     ["health_max"] = HealthMaxOf(pd),
                     ["hobby"] = snap["hobby"],
-                    ["title"] = snap["title"],
+                    ["title"] = snap["title"], ["titles"] = snap["titles"],
                     // 性格（与面板展示一致：内 1 + 外 0~2；查表已 LS 成中文名）
                     ["personality"] = snap["personality"],
                     // 气运条目 {name, desc}（后天气运 desc 动态且重要，L1 必须带上；截断由 Python 成文侧兜底）
@@ -249,6 +257,9 @@ namespace AgentLoopBridge
                             // 境界高下（称呼/敬畏）、身份阵营、外观与名声；mood 供神色措辞。
                             ["realm"] = string.IsNullOrEmpty(prealm) ? null : prealm,
                             ["sect"] = string.IsNullOrEmpty(psect) ? null : psect,
+                            ["sect_post"] = SectPost(player),
+                            ["title"] = ptitle, ["titles"] = ptitles,
+                            ["is_adult"] = playerAdult,
                             // 玩家性别：缺了它 Python 玩家段只能拿「他」当通用代词，
                             // 女玩家会被写成"你与他结着道侣之谊"。
                             ["sex"] = string.IsNullOrEmpty(psex) ? null : psex,
@@ -387,6 +398,7 @@ namespace AgentLoopBridge
                     // 道号：`Build` 查表失败时会回 `[待真机]道号名(id=…)` 这种**给开发者看的诊断串**，
                     // 它绝不能进上下文（模型会照着念出来）—— 这里**不发这个键**比让 Python 去挡更干净
                     // （Python 侧 `_title_phrase` 也挡了一道，两边都挡是因为契约有两端）。
+                    if (snap["titles"] is JArray titles) entry["titles"] = titles;
                     string title = (string)snap["title"];
                     if (!string.IsNullOrEmpty(title) && !title.StartsWith("[待真机]")) entry["title"] = title;
                     // 容貌 / 声名的**档位词**（与自身段、玩家段同一套面板口径；裸数值会让模型当台词说）
@@ -461,6 +473,16 @@ namespace AgentLoopBridge
         }
 
         /// <summary>当前体魄（pd.hp；UnitSnapshot 不在基础面采集 hp，这里直读补齐，失败返回 null 不拖垮快照）。</summary>
+        private static string SectPost(WorldUnitBase unit)
+        {
+            try
+            {
+                var data = unit?.data;
+                return data?.school?.schoolData?.GetPostTypeName(data.unitData.unitID);
+            }
+            catch { return null; }
+        }
+
         private static JToken HealthOf(DataUnit.PropertyData pd)
         {
             try { return pd.hp; } catch { return null; }

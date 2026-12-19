@@ -276,6 +276,11 @@ namespace AgentLoopBridge
                 string reqId = (string)msg["req_id"];
                 string method = (string)msg["method"];
                 JObject p = msg["params"] as JObject ?? new JObject();
+                if (method == "call_extension_tool" || method == "extension_tool_cancel")
+                {
+                    _ = HandleExtensionRequest(ws, reqId, method, p);
+                    return;
+                }
                 // ★ 11-20：分段计时，专治"Python 报 get_context 120s 超时，而 C# 侧零线索" ★
                 //
                 // 真机 8 次 `RPC get_context 超时（120.0s，等 C# 主线程无应答）`，而 C# 侧
@@ -389,6 +394,30 @@ namespace AgentLoopBridge
                     tcs?.TrySetResult((JObject)msg.DeepClone());
                 }
             }
+        }
+
+        private async Task HandleExtensionRequest(WsTransport ws, string reqId, string method, JObject p)
+        {
+            JObject result;
+            try
+            {
+                // 不占住接收线程，玩家取消与其它请求才能在异步工具等待时继续到达。
+                var job = _dispatcher.Enqueue(() => ExtensionTools.Execute(method, p, _dispatcher));
+                var pending = (Task<JObject>)await job;
+                result = pending == null ? ExtensionToolRegistryCore.Fail("宿主已退出世界") : await pending;
+            }
+            catch (Exception e)
+            {
+                ModMain.P("[ExtensionTools] 调用异常：" + e.Message);
+                result = ExtensionToolRegistryCore.Fail(e.Message);
+            }
+            try
+            {
+                bool ok = result["success"]?.Value<bool>() == true;
+                Send(ws, new JObject { ["type"] = "response", ["req_id"] = reqId,
+                    ["ok"] = ok, ["data"] = result["data"], ["error"] = result["error"] });
+            }
+            catch (Exception e) { ModMain.P("[ExtensionTools] 结果发送失败：" + e.Message); }
         }
 
         /// <summary>在主线程执行 request（GameContext / ToolExecutor 业务不变），返回 response。

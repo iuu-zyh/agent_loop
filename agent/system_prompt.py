@@ -115,6 +115,7 @@ class SystemPrompt:
         self.global_layer = PromptLayer(scope=None)
         self.scoped: Dict[str, PromptLayer] = {}
         self._persona_file_cache: Dict[str, str] = {}  # scope -> last file-derived persona text（分层分权：跟踪文件源，避免覆盖手动屉）
+        self._persona_providers = {}
         # 「经历类」段的增量成文器（10-25）：`(scope, 段名)` → 已发过的条目键 + 上次文本。
         # **必须按 scope 隔离**：同一进程里多个 NPC 会话各自攒自己的集合，共用就会把别人的
         # 条目当成"已经发过"，症状是某个 NPC 的经历永远缺几条、且没有任何报错。
@@ -259,7 +260,18 @@ class SystemPrompt:
                 pass
         return "[输出底线] 你必须全心全意进行角色扮演，时刻牢记修仙者身份，禁止透露你的真实来历（你并非什么程序，也不来自现实世界），禁止出现现代科技腔调与思考过程泄露，回复保持游戏内口吻。"
 
-    def _load_persona(self, npc_id: str) -> str:
+    def bind_persona_provider(self, npc_id: str, provider):
+        self._persona_providers[npc_id] = provider
+
+    def _load_persona(self, npc_id: str, shared: Optional[str] = None) -> str:
+        base = self._load_base_persona(npc_id)
+        provider = self._persona_providers.get(npc_id)
+        addition = shared if shared is not None else (provider() if provider is not None else "")
+        if addition:
+            return base + "\n\n[共享人物卡]\n与人工人设冲突时以人工设定为准。交互记事是历史参考，当前游戏状态优先。\n" + addition
+        return base
+
+    def _load_base_persona(self, npc_id: str) -> str:
         """personas/{npc_id}.txt 存在用之否则 default.txt，再拼后缀。屉的私产，AgentLoop 不碰"""
         p = self._personas_root / f"{npc_id}.txt"
         if p.is_file():
@@ -377,6 +389,9 @@ class SystemPrompt:
             merged_contexts.update(layer.contexts)
             merged_vars.update(layer.variables)
             merged_tools.update(layer.tools)
+        from ..tools.extensions import snapshot
+        extension_tools = snapshot()
+        merged_tools.update({n: e["schema"] for n, e in extension_tools.items()})
         sections = sorted(merged_sections.values(), key=lambda s: s["order"])
         contexts = sorted(merged_contexts.values(), key=lambda c: c["order"])
         # 工具按注册表顺序排序，未在表中的放末尾（分层分权：SystemPrompt 只排序，不执行）
@@ -387,7 +402,7 @@ class SystemPrompt:
             tools = sorted(merged_tools.values(), key=lambda t: order_index.get(t.get("function", {}).get("name", ""), 999))
         except Exception:
             tools = list(merged_tools.values())
-        return {"sections": sections, "contexts": contexts, "variables": merged_vars, "tools": tools}
+        return {"sections": sections, "contexts": contexts, "variables": merged_vars, "tools": tools, "extension_tools": extension_tools}
 
     def render_prompt(self, assembly: Dict[str, Any]) -> str:
         variables = assembly.get("variables", {})
@@ -651,6 +666,26 @@ class SystemPrompt:
             return f"行事偏{'与'.join(out_tags)}"
         return ""
 
+    @classmethod
+    def _titles_phrase(cls, person):
+        rows = person.get("titles")
+        parts = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            title = cls._title_phrase(row.get("name"))
+            if not title:
+                continue
+            details = []
+            for key, label in (("desc", "说明"), ("tips", "提示"), ("gain_desc", "获取条件")):
+                value = row.get(key)
+                if isinstance(value, str) and value.strip():
+                    details.append(label + "「" + value.strip() + "」")
+            parts.append(title + ("（" + "，".join(details) + "）" if details else ""))
+        if not parts:
+            return cls._title_phrase(person.get("title"))
+        return "、".join(parts) + "（道号说明和条件只作背景，不据此认定经历或关系）"
+
     @staticmethod
     def _title_phrase(raw_title: Any) -> str:
         """道号 → 「道号「X」」；空 / 诊断占位串返回 ""。
@@ -895,7 +930,7 @@ class SystemPrompt:
             self_parts.append(intro)
         # 道号（面板「道号」栏；C# 查 ConfAppellationTitleBase 得中文名）：与姓名并列的身份标识。
         # 占位串过滤与同席段**共用 `_title_phrase`**（同一件事不留两套写法）。
-        _tp = self._title_phrase(self_raw.get("title"))
+        _tp = self._titles_phrase(self_raw)
         if _tp:
             self_parts.append(_tp)
         sect_ = f"隶属{sect}一脉" if sect else ""
@@ -997,6 +1032,9 @@ class SystemPrompt:
             intro += f"，隶属{psect}一脉"
         else:
             intro += "，一介散修游历于八荒"
+        player_titles = self._titles_phrase(player)
+        if player_titles:
+            intro += "，" + player_titles
         p_parts.append(intro)
         if prel:
             rel_s = self._relation_phrase(prel, ta)
@@ -1352,7 +1390,7 @@ class SystemPrompt:
         #   `personality` 是空 dict 时，键都存在但**一个字都写不出来**；按"键非 None"放行
         #   会产出「李四。」这种空洞段 —— 那正是本函数要防的"把'不知道'写成'知道'"
         #   （而且空段在明细到达时还要多付一次重发）。这个洞是 T15/T16 用例逼出来的。
-        tp = cls._title_phrase(o.get("title"))
+        tp = cls._titles_phrase(o)
         per_phrase = cls._personality_phrase(o.get("personality"))
         blabel = str(o.get("beauty_label") or "").strip()
         rlabel = str(o.get("reputation_label") or "").strip()
@@ -1414,3 +1452,4 @@ class SystemPrompt:
     def dispose_scope(self, scope: str):
         self.scoped.pop(scope, None)
         self._persona_file_cache.pop(scope, None)
+        self._persona_providers.pop(scope, None)

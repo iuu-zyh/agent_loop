@@ -56,6 +56,10 @@ class GameBridge(Protocol):
         """
         ...
 
+    async def call_extension_tool(self, entry, arguments, npc_id=None, unit_id="", call_id=""):
+        ...
+
+
 
 # ---------- Stub：脱离游戏的内存桩 ----------
 class StubGameBridge:
@@ -726,6 +730,21 @@ class WsGameBridge:
         return await self.ws.request("call_tool", {"name": name, "arguments": arguments, "npc_id": npc_id})
 
 
+    async def call_extension_tool(self, entry, arguments, npc_id=None, unit_id="", call_id=""):
+        import asyncio
+        params = {"name": entry["schema"]["function"]["name"],
+                  "registration": entry["registration"], "call_id": call_id,
+                  "arguments": arguments, "npc_id": npc_id, "unit_id": unit_id}
+        try:
+            return await self.ws.request("call_extension_tool", params,
+                                         timeout=entry["timeout_ms"] / 1000 + 5)
+        except asyncio.CancelledError:
+            # 只撤销尚未完成的调用，不把已经提交的游戏效果重跑一遍。
+            await asyncio.shield(self.ws.request("extension_tool_cancel", {
+                "call_id": call_id, "registration": entry["registration"], "unit_id": unit_id}, timeout=2))
+            raise
+
+
 # ---------- 路由桥：本地执行器优先，其余透传内层桥 ----------
 class RoutingGameBridge:
     """实现 GameBridge 协议：工具 spec 声明了本地 executor 就直接执行（纯 Python/组合工具，
@@ -743,6 +762,10 @@ class RoutingGameBridge:
                     npc_unit_id: str = "") -> Any:
         return self.inner.get_context(npc_id, roster=roster, roster_ids=roster_ids,
                                       npc_unit_id=npc_unit_id)
+
+    async def call_extension_tool(self, entry, arguments, npc_id=None, unit_id="", call_id=""):
+        return await self.inner.call_extension_tool(
+            entry, arguments, npc_id=npc_id, unit_id=unit_id, call_id=call_id)
 
     async def call_tool(self, name: str, arguments: Dict[str, Any], npc_id: Optional[str] = None) -> Dict[str, Any]:
         from ..tools.registry import REGISTRY

@@ -11,6 +11,8 @@
 /// </summary>
 using System;
 using System.Globalization;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UI;
 using Newtonsoft.Json.Linq;
@@ -26,6 +28,13 @@ namespace AgentLoopBridge
         private WsClient _ws;
         private string _currentPath = "";   // 当前选中的提示词文件（rel path）
         private string _currentNpcId = "";  // 当前对话Npc（对话内⚙传入，F11传入空=全量）
+        private const string SharedCardPath = "persona:shared";
+        private string _personaUnitId;
+        private string _personaName;
+        private int _promptView;
+        private int _personaRevision;
+        private bool _personaCanGenerate;
+        private CancellationTokenSource _personaGeneration;
         private System.Collections.Generic.Dictionary<string, string> _promptCache = new System.Collections.Generic.Dictionary<string, string>(); // path->edited text 全量缓存
         private JArray _lastGroups = null; // 最近一次 list_prompts 结果，供批量提交枚举
         private UnityEngine.Events.UnityAction<string> _onPromptEditedAction;
@@ -141,7 +150,7 @@ namespace AgentLoopBridge
 
         private void OnPromptEdited(string v)
         {
-            if (!string.IsNullOrEmpty(_currentPath))
+            if (!string.IsNullOrEmpty(_currentPath) && _currentPath != SharedCardPath)
                 _promptCache[_currentPath] = v ?? "";
             UpdatePromptLayout();   // 打字/换行实时撑高（断死锁后的高度自管）
         }
@@ -273,6 +282,7 @@ namespace AgentLoopBridge
 
         private void OnDestroy()
         {
+            CancelPersonaGeneration();
             _tip = null;
             _refs = null;
             _ws = null;
@@ -296,10 +306,30 @@ namespace AgentLoopBridge
         public bool IsPanelOpen => _refs?.Window != null && _refs.Window.gameObject.activeInHierarchy;
 
         /// <summary>打开面板并拉取配置/文件列表（npcId空=全量；非空=仅全局+该Npc）</summary>
-        public void ShowPanel(string npcId = null)
+        public void ShowPanel(string npcId = null, string unitId = null, bool allowNpcPanel = true)
         {
             if (_refs?.Window == null) return;
+            CancelPersonaGeneration();
+            _promptView++;
+            if (_currentPath == SharedCardPath)
+            {
+                _currentPath = "";
+                SetPromptEditorText("");
+                if (_refs.CurrentFileLabel != null) _refs.CurrentFileLabel.text = "选择提示词";
+            }
             _currentNpcId = (npcId ?? "").Trim();
+            _personaUnitId = unitId;
+            _personaName = _currentNpcId;
+            // 群聊没有唯一对象，不能借用底层仍打开的 NPC 资料页。
+            if (allowNpcPanel && _currentNpcId.Length == 0 && ExtensionHost.IsWorldActive)
+            {
+                var npc = g.ui.GetUI<UINPCInfo>(UIType.NPCInfo)?.unit;
+                if (npc != null)
+                {
+                    _personaUnitId = npc.data.unitData.unitID;
+                    _personaName = npc.data.unitData.propertyData.GetName();
+                }
+            }
             Show();
         }
 
@@ -310,10 +340,10 @@ namespace AgentLoopBridge
         }
 
         /// <summary>切换显隐（F11 / ⚙ 的实际执行者）</summary>
-        public void TogglePanel()
+        public void TogglePanel(bool allowNpcPanel = true)
         {
             if (IsPanelOpen) HidePanel();
-            else ShowPanel();
+            else ShowPanel(allowNpcPanel: allowNpcPanel);
         }
 
         private void Toggle()
@@ -342,9 +372,21 @@ namespace AgentLoopBridge
         /// <summary>新建人设按钮随上下文换文案：带 Npc = 为「X」新建人设；F11 全局视图 = 提示需从对话内打开</summary>
         private void UpdateNewNpcButton()
         {
+            bool preview = _currentPath == SharedCardPath;
+            if (_refs.PromptInput != null) _refs.PromptInput.readOnly = preview;
+            var save = GetButton(_refs.SavePromptButton);
+            if (save != null) save.interactable = !preview;
+            var delete = GetButton(_refs.DeletePromptButton);
+            if (delete != null) delete.interactable = !preview;
+            var reset = GetButton(_refs.ResetPromptButton);
+            if (reset != null) reset.interactable = !preview;
+            var create = GetButton(_refs.NewNpcButton);
+            if (create != null) create.interactable = !preview ||
+                (_personaCanGenerate && ExtensionHost.HasPersonaGenerator && _personaGeneration == null);
             var lbl = _refs?.NewNpcButton != null ? _refs.NewNpcButton.GetComponentInChildren<Text>(true) : null;
             if (lbl == null) return;
-            lbl.text = string.IsNullOrEmpty(_currentNpcId)
+            lbl.text = preview ? (_personaGeneration != null ? "人物卡生成中…" :
+                    _personaRevision > 0 ? "更新共享人物卡" : "生成共享人物卡") : string.IsNullOrEmpty(_currentNpcId)
                 ? "新建人设"
                 : "为当前角色新建";
         }
@@ -358,6 +400,8 @@ namespace AgentLoopBridge
                 return;
             }
             // 方案 A 契约：关闭交给游戏管理器（动画/CloseUIEnd/登记摘除全归它）。
+            CancelPersonaGeneration();
+            _promptView++;
             AbConfigPanel.CloseViaManager();
         }
 
@@ -1248,15 +1292,46 @@ namespace AgentLoopBridge
             if (_ws == null) return;
             var p = new JObject();
             if (!string.IsNullOrEmpty(_currentNpcId)) p["npc_id"] = _currentNpcId;
+            int view = _promptView;
             _ws.SendRequest("list_prompts", p, resp =>
             {
-                if (_refs == null) return;
+                if (_refs == null || view != _promptView) return;
                 if (resp["ok"]?.Value<bool>() != true) return;
                 var data = resp["data"] as JObject;
                 var groups = data?["groups"] as JArray;
                 _lastGroups = groups ?? new JArray();
+                bool hasNpc = !string.IsNullOrEmpty(_personaUnitId);
+                bool canGenerate = ExtensionHost.HasPersonaGenerator;
+                if (hasNpc && canGenerate) InsertSharedPersonaRow(canGenerate);
                 RebuildFileList(_lastGroups);
+                if (hasNpc && !canGenerate && ExtensionHost.IsReady)
+                    _ = AddExistingPersonaRow(_lastGroups, view, ExtensionHost.Generation, _personaUnitId);
             }, 10000);
+        }
+
+        private void InsertSharedPersonaRow(bool canGenerate)
+        {
+            _lastGroups.Insert(0, new JObject { ["path"] = SharedCardPath,
+                ["label"] = _personaName + " · 共享人物卡", ["deletable"] = false, ["resettable"] = false,
+                ["desc"] = canGenerate ? "查看基础人设、自动设定和经历。选中后可生成或更新。"
+                    : "查看已有的共享人物卡。" });
+        }
+
+        private async Task AddExistingPersonaRow(JArray groups, int view, long generation, string unitId)
+        {
+            try
+            {
+                var response = await ExtensionHost.ReadNpcPersona(unitId).ConfigureAwait(false);
+                if (response?["success"]?.Value<bool>() != true ||
+                    response["data"]?["memory"]?["persona_available"]?.Value<bool>() != true) return;
+                await ExtensionHost.Post(() => {
+                    if (_refs == null || !IsPanelOpen || view != _promptView || generation != ExtensionHost.Generation ||
+                        unitId != _personaUnitId || !ReferenceEquals(_lastGroups, groups)) return;
+                    InsertSharedPersonaRow(ExtensionHost.HasPersonaGenerator);
+                    RebuildFileList(groups);
+                }).ConfigureAwait(false);
+            }
+            catch (Exception e) { ModMain.P("[ConfigPresenter] 共享人物卡预览暂不可用：" + e.GetType().Name); }
         }
 
         private void RebuildFileList(JArray groups)
@@ -1363,11 +1438,22 @@ namespace AgentLoopBridge
             DisarmDelete();   // 换文件作废删除武装——严防武装着删到别的文件
             DisarmReset();    // 同理：换文件作废重置武装，严防"在 A 上武装、在 B 上执行"
             // 切走前保存当前编辑内容到全量缓存，避免未点保存就丢
-            if (!string.IsNullOrEmpty(_currentPath) && _refs.PromptInput != null)
+            if (!string.IsNullOrEmpty(_currentPath) && _currentPath != SharedCardPath && _refs.PromptInput != null)
                 _promptCache[_currentPath] = _refs.PromptInput.text ?? "";
             if (_fileSelections.TryGetValue(_currentPath, out var previous)) SetActive(previous, false);
             _currentPath = path;
             if (_fileSelections.TryGetValue(path, out var selected)) SetActive(selected, true);
+            if (path == SharedCardPath)
+            {
+                _personaRevision = 0;
+                _personaCanGenerate = false;
+                UpdateNewNpcButton();
+                if (_refs.CurrentFileLabel != null) _refs.CurrentFileLabel.text = _personaName + " · 共享人物卡（预览）";
+                SetPromptEditorText("正在读取共享人物卡…");
+                _ = RefreshSharedPersona(_promptView, ExtensionHost.Generation, _personaUnitId);
+                return;
+            }
+            UpdateNewNpcButton();
             bool virtualItem = IsVirtualConfigPath(path);
             if (_refs.CurrentFileLabel != null)
                 _refs.CurrentFileLabel.text = virtualItem
@@ -1383,7 +1469,7 @@ namespace AgentLoopBridge
             }
             _ws.SendRequest("read_prompt", new JObject { ["path"] = path }, resp =>
             {
-                if (_refs == null) return;
+                if (_refs == null || path != _currentPath) return;
                 if (resp["ok"]?.Value<bool>() != true)
                 {
                     SetStatus("读取文件失败: " + (resp["error"]?.ToString() ?? ""), StatusWarn);
@@ -1435,6 +1521,7 @@ namespace AgentLoopBridge
         private void SavePromptFile()
         {
             if (_refs == null || _ws == null) return;
+            if (_currentPath == SharedCardPath) return;
             if (_currentPath.Length == 0 && _promptCache.Count == 0) { SetStatus("请先在左侧选择文件", StatusWarn); return; }
             // 同步当前编辑框到全量缓存
             if (!string.IsNullOrEmpty(_currentPath) && _refs.PromptInput != null)
@@ -1505,9 +1592,85 @@ namespace AgentLoopBridge
             }, 15000);
         }
 
+        private bool IsSharedPersonaSelected(int view, long generation, string unitId) =>
+            _refs != null && IsPanelOpen && _currentPath == SharedCardPath && view == _promptView &&
+            generation == ExtensionHost.Generation && unitId == _personaUnitId;
+
+        private async Task RefreshSharedPersona(int view, long generation, string unitId, bool generated = false)
+        {
+            JObject response = null;
+            string error = null;
+            try { response = await ExtensionHost.ReadNpcPersona(unitId).ConfigureAwait(false); }
+            catch (Exception e) { error = e.Message; }
+            await ExtensionHost.Post(() => {
+                if (!IsSharedPersonaSelected(view, generation, unitId)) return;
+                var memory = response?["data"]?["memory"];
+                string text = (string)memory?["persona_preview"];
+                if (response?["success"]?.Value<bool>() != true || text == null)
+                {
+                    _personaCanGenerate = false;
+                    SetPromptEditorText(error ?? (string)response?["error"] ?? "当前智能体服务缺少共享人物卡预览，请配套更新。");
+                    UpdateNewNpcButton();
+                    return;
+                }
+                var card = memory["card_state"];
+                _personaRevision = card?["revision"]?.Value<int>() ?? 0;
+                bool locked = card?["card"]?["user_locked"]?.Value<bool>() == true;
+                bool conflict = card?["projection"]?["conflict"]?.Value<bool>() == true;
+                _personaCanGenerate = !locked && !conflict && ExtensionHost.HasPersonaGenerator;
+                SetPromptEditorText(text);
+                if (locked) SetStatus("人物卡已人工锁定，可在「宇」面板解除锁定。", StatusWarn);
+                else if (conflict) SetStatus("人物卡文件存在人工改动，已保留原文件。", StatusWarn);
+                else if (!_personaCanGenerate) SetStatus("生成共享人物卡需要启用配套的八荒真实世界。", StatusDim);
+                else if (generated) SetStatus("共享人物卡已保存，当前修订 " + _personaRevision, StatusOk);
+                else if (_personaRevision == 0) SetStatus("尚未生成自动设定，点击「生成共享人物卡」开始。", StatusDim);
+                else SetStatus("共享人物卡修订 " + _personaRevision + " · 预览随当前存档读取", StatusDim);
+                UpdateNewNpcButton();
+            }).ConfigureAwait(false);
+        }
+
+        private async Task GenerateSharedPersona()
+        {
+            int view = _promptView;
+            long generation = ExtensionHost.Generation;
+            string unitId = _personaUnitId;
+            using (var pending = new CancellationTokenSource())
+            {
+                _personaGeneration = pending;
+                UpdateNewNpcButton();
+                SetStatus("正在生成共享人物卡，请等待模型回应…", StatusDim);
+                string error = null;
+                try { await ExtensionHost.GenerateNpcPersona(unitId, pending.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { error = "人物卡生成已取消或超时。"; }
+                catch (Exception e) { error = e.Message; }
+                await ExtensionHost.Post(() => {
+                    if (_personaGeneration != pending) return;
+                    _personaGeneration = null;
+                    if (_refs == null || view != _promptView || !IsPanelOpen) return;
+                    UpdateNewNpcButton();
+                    if (!IsSharedPersonaSelected(view, generation, unitId)) return;
+                    if (error != null) SetStatus(error, StatusWarn);
+                    else _ = RefreshSharedPersona(view, generation, unitId, generated: true);
+                }).ConfigureAwait(false);
+            }
+        }
+
+        private void CancelPersonaGeneration()
+        {
+            var pending = _personaGeneration;
+            _personaGeneration = null;
+            pending?.Cancel();
+        }
+
         private void CreatePersona()
         {
             if (_refs == null || _ws == null) return;
+            if (_currentPath == SharedCardPath)
+            {
+                if (_personaCanGenerate && ExtensionHost.HasPersonaGenerator && _personaGeneration == null)
+                    _ = GenerateSharedPersona();
+                return;
+            }
             // NPC 名直接取自上下文（对话内 ⚙ 打开即带 npcId，左侧文件列表同源过滤）——不再手输
             string npc = _currentNpcId;
             if (npc.Length == 0)
@@ -1622,6 +1785,7 @@ namespace AgentLoopBridge
         private void ResetCurrentFile()
         {
             if (_refs == null || _ws == null) return;
+            if (_currentPath == SharedCardPath) return;
             string path = _currentPath ?? "";
             if (path.Length == 0)
             {

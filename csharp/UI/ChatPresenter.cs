@@ -16,6 +16,7 @@
 /// </summary>
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using UnityEngine;
 using UnityEngine.UI;
 using Newtonsoft.Json.Linq;
@@ -30,6 +31,54 @@ namespace AgentLoopBridge
     /// </summary>
     public class ChatPresenter : MonoBehaviour
     {
+        private readonly Dictionary<string, CancellationTokenSource> _cardPreparations = new Dictionary<string, CancellationTokenSource>();
+
+        private void CancelCardPreparation(string npc)
+        {
+            if (npc == null || !_cardPreparations.TryGetValue(npc, out var pending)) return;
+            _cardPreparations.Remove(npc);
+            pending.Cancel();
+        }
+
+        private async void SendPreparedSolo(string npc, Action send)
+        {
+            string unitId = UnitIdRegistry.IdOf(npc);
+            if (!ExtensionHost.HasChatPreparation || string.IsNullOrEmpty(unitId))
+            {
+                send();
+                return;
+            }
+            var pending = new CancellationTokenSource();
+            _cardPreparations[npc] = pending;
+            RefreshSoloBusy("准备人物资料");
+            long generation = ExtensionHost.Generation;
+            var client = _ws;
+            bool cancelled = false;
+            try
+            {
+                _window.SetBusyPhase("正在准备人物资料");
+                await ExtensionHost.PrepareNpcChat(unitId, pending.Token);
+            }
+            catch (OperationCanceledException) { cancelled = true; }
+            catch (Exception error)
+            {
+                // 扩展资料不可用不能夺走原聊天入口，也不把服务配置写进日志。
+                await ExtensionHost.Post(() => ModMain.P("[ExtensionHost] 人物资料准备失败，继续原聊天：" + error.GetType().Name));
+            }
+            try
+            {
+                await ExtensionHost.Post(() => {
+                    if (!_cardPreparations.TryGetValue(npc, out var active) || active != pending) return;
+                    _cardPreparations.Remove(npc);
+                    if (cancelled || pending.IsCancellationRequested || generation != ExtensionHost.Generation || client != _ws || UnitIdRegistry.IdOf(npc) != unitId)
+                    { RefreshSoloBusy("资料准备取消"); return; }
+                    send();
+                });
+            }
+            catch (Exception error) { ModMain.P("[ExtensionHost] 聊天准备收尾异常：" + error.GetType().Name); }
+            finally { pending.Dispose(); }
+        }
+
         /// <summary>IL2CPP 互操作标准构造</summary>
         public ChatPresenter(System.IntPtr ptr) : base(ptr) { }
 
@@ -356,6 +405,7 @@ namespace AgentLoopBridge
 
         private void OnDestroy()
         {
+            foreach (var npc in new List<string>(_cardPreparations.Keys)) CancelCardPreparation(npc);
             // 从实例表摘除（11-21）：配置下发要按它找活着的窗口，留着死引用会一直涨。
             try
             {
@@ -868,6 +918,7 @@ namespace AgentLoopBridge
             if (_window.IsOpen)
             {
                 string closingId = _window.CurrentNpcId;
+                CancelCardPreparation(closingId);
                 UnreadStore.NotifyChatClosed(closingId);
                 DisposeAgentOnServer(_ws, closingId);   // 关窗=销毁活体（落盘留账，重开自动 resume）
                 ClearReplayGate("关窗");                 // 渲染闸落位（同 OnCloseClicked）
@@ -906,6 +957,7 @@ namespace AgentLoopBridge
 
         private void OnCloseClicked()
         {
+            CancelCardPreparation(_window?.CurrentNpcId);
             // 关窗即清欠账：否则下一回合收口会对着一个已关的窗口补发 open_chat
             //（回调侧有 `!IsOpen` 守卫会拦下，所以只是白发一次 RPC，但没必要）。
             _wantReplay = false;
@@ -1212,6 +1264,7 @@ namespace AgentLoopBridge
             // ★ 10-17：**回合起点**（协议事实）—— 先登记，再按登记表刷新忙标。
             //   不能只 `SetBusy(true)`：那样忙态只活在 presenter 字段里，窗口换绑/内容重建
             //   都会把它冲掉（见 `TurnRegistry` 文件头的事故链）。
+            SendPreparedSolo(npc, () => {
             TurnRegistry.Begin(npc, "玩家发消息");
             RefreshSoloBusy("玩家发消息");
             // 新一轮对话开始 ⇒ 压缩纪要的修改窗口关闭（Python 侧同样会拒；这里让按钮立刻跟上）
@@ -1219,6 +1272,7 @@ namespace AgentLoopBridge
             // 无图走原重载（保外部自测工程既有 override 生效）；带图才走新重载
             if (attachments != null) _ws.SendPlayerMessage(npc, clean, new JArray(attachments));
             else _ws.SendPlayerMessage(npc, clean);
+            });
         }
 
         /// <summary>手动压缩公共入口（/compact 命令与标题栏「压缩」按钮共用，单一实现不复制）：
@@ -3401,7 +3455,7 @@ namespace AgentLoopBridge
             if (_window == null) return;
             if (_window.IsRoomMode) return;                 // 群聊自成一套，不碰
             string npc = _window.CurrentNpcId ?? "";
-            bool busy = TurnRegistry.IsRunning(npc);
+            bool busy = TurnRegistry.IsRunning(npc) || _cardPreparations.ContainsKey(npc);
             SetBusy(busy, why + "（登记表 npc=" + npc + "）");
             // 阶段文案（"战斗进行中…"这类）随忙态一起刷新：不忙时必须清空，
             // 否则下一次忙会把上一回合的阶段当成通用文案（`SetBusyPhase("")` 的语义）。

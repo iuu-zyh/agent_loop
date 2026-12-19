@@ -325,6 +325,8 @@ namespace AgentLoopBridge
                 //    而 C# 原先恒连 8766 → 用户一改就永久失联（重启游戏也没用，因 Start() 取默认）。
                 //    现在两侧同读 config.json，配置改完重启游戏即生效。
                 _wsClient = new WsClient(_dispatcher);
+                ExtensionTools.Attach(_wsClient, _dispatcher);
+                ExtensionHost.Attach(_wsClient, _dispatcher);
                 _wsClient.Start("ws://127.0.0.1:" + ModConfigFile.ReadWsPort());
                 // WS 全局桥（两种构建模式都要用：AB 面板与 DramaAiOption 经此复用同一连接）
                 ChatGlobals.WsClientInstance = _wsClient;
@@ -771,6 +773,7 @@ namespace AgentLoopBridge
         {
             try
             {
+                ExtensionHost.Invalidate();
                 _worldEntrySeq++;               // 上一轮重试据此自我作废（见 StartIdentityRetry）
                 int entrySeq = _worldEntrySeq;
                 // ★11-19：把"这是第几次进世界"打进日志★
@@ -1146,6 +1149,8 @@ namespace AgentLoopBridge
                 try { BrainLink.Stop(); } catch { }
                 if (_wsClient != null)
                 {
+                    ExtensionHost.Detach();
+                    ExtensionTools.Detach();
                     _wsClient.Stop();
                     _wsClient = null;
                 }
