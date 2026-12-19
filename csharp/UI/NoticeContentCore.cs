@@ -79,6 +79,16 @@ namespace AgentLoopBridge
             },
             new NoticeSection
             {
+                Title = "查看共享人物卡",
+                Lines = new[]
+                {
+                    "打开与某人的单人对话，点右上角「设置」，进入「提示词」，在左侧选「共享人物卡」。",
+                    "已有的人物卡可以直接查看。生成或更新人物卡需要启用「八荒真实世界」。",
+                    "人物卡已锁定时，可在「宇」面板的「人物资料与角色卡」中解除锁定。",
+                },
+            },
+            new NoticeSection
+            {
                 Title = "通讯录快捷键",
                 KeyCap = "C",
                 Lines = new[]
@@ -124,6 +134,19 @@ namespace AgentLoopBridge
         /// </summary>
         internal static readonly NoticeRelease[] Releases =
         {
+            new NoticeRelease
+            {
+                Seq = 12,
+                Version = "1.2.7",
+                Date = "12 月 20 日",
+                Author = "南枝",
+                Items = new[]
+                {
+                    "单人对话的「提示词」页新增共享人物卡，可查看人物设定和经历",
+                    "启用「八荒真实世界」后，可在同一页生成或更新人物卡",
+                    "对话时可参考双方的多个道号及其说明",
+                },
+            },
             new NoticeRelease
             {
                 Seq = 11,
