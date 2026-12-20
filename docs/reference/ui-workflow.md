@@ -26,7 +26,11 @@
 
 ### 2.1 官方工程 + 自包含 bundle
 
-现役入口 = 菜单 **「游戏工具 → 更新 → 更新AB(自包含)」**（`ABBuildRunner.RunFromMenu` → `Run()`）。三个 bundle：`ab/UI/UIChatAi.ab`（prefab + `Assets/art/panel_bg.png.png`）、`ab/UI/UIConfigAi.ab`（纯 prefab）、`ab/UI/UIContactAi.ab`（prefab + 圆点/红圆点）。
+> 12-15：`UIChatAi.prefab` 已含 `NoticeBtn/ToolBtn/ToolSidePanel/CompactEditPanel/NewMsgBtn/
+> MentionPick/AttachPreview/ThinkGroup/SummaryGroup`（补丁脚本 `scripts/dev/prefab_patch_chat_components.py`）。
+> 改这些节点的外观直接改预制件（或改补丁脚本后重跑）；C# 只 `Bind` 节点与逻辑。
+
+现役入口 = 菜单 **「游戏工具 → 更新 → 更新AB(自包含)」**（`ABBuildRunner.RunFromMenu` → `Run()`）。四个 bundle：`ab/UI/UIChatAi.ab`（prefab + 两张气泡图）、`ab/UI/UIConfigAi.ab`（纯 prefab）、`ab/UI/UIContactAi.ab`（prefab + 圆点/红圆点）、`ab/UI/UINoticeAi.ab`（12-14 新增：prefab + 宣纸底图；12-15 底图换成 `Assets/art/notice_bg.png`——去掉四角墨云纹的干净版，避免压住标题/页签/✕/页脚；同一张图只能属于一个 bundle）。
 
 * **必须"自包含"（已踩坑）**：官方教程说「背景图放 `Assets` 非 `Resources`，防止多余 AB」——**实测是反的**：贴图被拆进独立依赖包，加载器只拉主包 → **引用断裂、面板变白块**。正解 = 预制件与它引用的贴图**同名 bundle、一次成包**（根 manifest 该条 `Dependencies: {}`）。官方「更新AB」拆依赖 → 白板，**别用**。
 * **新增贴图必须登记进 ABBuildRunner**：`BuildPipeline` 只打**已分配 bundle 名**的资源（通讯录曾因 bundle 名从未赋值 → 改了也永远打不出来）。

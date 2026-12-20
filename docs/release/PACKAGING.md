@@ -344,6 +344,12 @@ Windows SDK 10.0.26100。缺了就 `--compiler mingw64`（Nuitka 自动下载 wi
    这就是 §6.1 里微软描述的那条判据 —— **onefile 引导器把「一个 exe + 一堆文件」释放到 `%TEMP%`
    再执行**。它每次运行都发生，只是**当前**没触发那家的模型。
 
+   > **2026-12-14 起这条已改**：onefile 不再是「每次启动解到随机 `%TEMP%` 目录再删」，
+   > 改为固定缓存目录 `<LocalAppData>\<Product>\<Version>\`，首次解包、之后复用。
+   > 现在 `--selftest` 打印的是 `...\AppData\Local\BahuangAgent\1.2.5\agent_loop`。
+   > 上述原话（含微软那段）作为**历史判据**保留，它解释了为什么当时会被打上 ML 分。
+   > 改动细节见 §6.6。
+
 **处置预案（真被报了再走）**：① 玩家加白名单 / 从隔离区恢复；② 去
 [微软误报提交](https://www.microsoft.com/en-us/wdsi/filesubmission)或对应厂商提交；
 ③ 顽固不改就退到 §6.2 末尾的 `--standalone` 备选。**别为此回退到 PyInstaller** ——
@@ -475,7 +481,8 @@ exe 一换，偏移全错位。**只有没被 import 过的模块会中**，所�
 | 两个进程（引导器 + 子进程） | 都还活着 |
 
 原因很直接：Nuitka onefile 在**启动时一次性**把整个载荷解压到
-`%TEMP%\onefile_<pid>_<rand>\`，之后进程只读那个目录，**不再碰原 exe**
+本地目录（2026-12-14 前是 `%TEMP%\onefile_<pid>_<rand>\`，之后是
+`<LocalAppData>\<Product>\<Version>\`，见 §6.6），之后进程只读那个目录，**不再碰原 exe**
 （`--selftest` 打印的 `data_root` 就指着那儿）。所以原 exe 什么时候被换，跟跑着的进程无关。
 
 > ⚠ **但「换 exe / DLL 前先停进程」这条规矩继续有效，别删。** 理由换了两条：
@@ -494,6 +501,82 @@ exe 一换，偏移全错位。**只有没被 import 过的模块会中**，所�
 | PyArmor 9（Pro 以下） | 免费/Basic 档已被公开**静态**脱壳工具覆盖到 9.2.x（算法自 v8 起未变） |
 | `pyobfuscate` / `pyminifier` | 纯化妆，字节码照样被反 |
 | 自写 AES 加密 + loader | 密钥必须出现在进程里，等于没加密 |
+
+### 6.6 2026-12-14：针对实际误报做过的一轮加固（VT 5/68）
+
+§6.1~§6.2 讲的是**机制**，这一节讲**真正被报了之后做了什么**。
+
+**事实**：VirusTotal 上 `44bbd9c8…`（18.02 MB）被 5/68 家标记。逐家看：
+
+| 引擎 | 报的名字 | 性质 |
+|---|---|---|
+| 弹性 Elastic | Malicious（高自信） | 启发式 |
+| 赛门铁克 | `ML.Attribute.HighConfident` | **ML 打分** |
+| 陷阱地雷 Trapmine | `Malicious.high.ml.score` | **ML 打分** |
+| TACHYON | `ML:Win64/Generic.T5` | **ML 打分** |
+| McAfee | `Trojan:Win/Malwarex.EFG` | 通用族名（`Malwarex` = 未知恶意程序占位名） |
+
+> **关键判读**：**没有一家命中真实木马家族的特征码**，全是 ML/启发式。
+> 这说明触发点不是"内容里有恶意代码"，而是"这个二进制的形态在打分模型里像恶意软件"。
+> —— 这个区分决定了能做什么：改**形态**有用，改**代码**没用。
+
+**当时产物的形态**（逐条都是 ML 模型的输入特征）：
+
+```
+.rdata   18,786,304 B   entropy=7.998   ← 一整块近随机数据，与加壳/dropper 同形
+资源表   只有 [MANIFEST]                ← 无 VERSIONINFO（公司/产品/版本/版权全空）
+                                        ← 无 ICON
+数字签名 无
+导入表   仅 2 个 DLL (SHELL32, KERNEL32) ← 正常软件几十个
+manifest assemblyIdentity name="Mini"   ← Nuitka 占位名未覆盖
+```
+
+一个"匿名、无图标、无版本信息、无签名、只有一个巨大高熵块、只导入 2 个 DLL"的 PE，
+在打分模型里就是加壳木马的经典画像。
+
+**做了什么**（`scripts/build_exe_nuitka.py`）：
+
+| 改动 | 针对的形态特征 | 验证方式 |
+|---|---|---|
+| `--company-name/--product-name/--file-version/--product-version/--file-description/--copyright` | 资源表从 `{24}` → `{16,24}`，不再是空壳 | 构建后 `verify_metadata()` 自检，**不合格即构建失败** |
+| `--windows-icon-from-ico=docs/images/app.ico`（6 种尺寸） | 资源表加 `{3,14}`，不再是匿名二进制 | 同上 |
+| `--onefile-tempdir-spec={CACHE_DIR}/{PRODUCT}/{VERSION}` + `--onefile-cache-mode=cached` | 消除"每次启动往随机 `%TEMP%` 丢一个 exe + 一堆文件再执行"的 dropper 行为 | 实跑 `--selftest` 看 `data_root` 已指向 `AppData\Local\BahuangAgent\1.2.5\` |
+
+**三个实测得来的硬限制**（别再试一遍）：
+
+1. **`--company-name` / `--product-name` 只能用 ASCII。**
+   Nuitka 把它们写进 `build_definitions.h`（UTF-8 **无 BOM**），`cl` 按代码页 936 读，
+   中文被拆成非法字节、`"` 提前截断 → `error C2001: 常量中有换行符`，构建失败。
+   `CFLAGS=/utf-8`（会覆盖 Nuitka 自己的编译参数 → clcache 预处理失败）和
+   `CL=/utf-8` 都试过，**均无效**。
+   `--file-description` / `--copyright` 走另一条路（Python `ctypes` 直接写 UTF-16），
+   **可以放中文** —— 已实测嵌入成功。
+2. **缓存复用按逐文件 CRC32 校验**（`OnefileBootstrap.c` 的 `getFileCRC32()` 比对 payload），
+   不是"目录在就跳过"。所以**改了代码没升版本号也不会跑到旧内容**，每个文件都会重新校验。
+3. **并发冷启动安全**：4 个进程同时冷启同一个缓存目录，实测全部成功。
+   （C# Launcher 会先跑 `--selftest` 再正式启动，两者可能撞车，这条是必须先验的。）
+
+**没做的、以及为什么**：
+
+- **代码签名**：正面作用最大，但证书要钱；且 [#3842](https://github.com/Nuitka/Nuitka/issues/3842)
+  里那位作者是**签了名之后封得更狠**（签名被封）。不作为默认方案。
+- **`--onefile-no-compression`**：能让熵降下来，但产物从 18 MB 涨到 ~70 MB。
+  mod 包要过创意工坊分发，体积代价太大。**没用。**
+- **回退 PyInstaller**：`pyinstxtractor` 一条命令还原 `.pyc`，等于放弃源码保护换白名单，
+  结论仍是 §6.2 那句**不划算**。
+- **`--standalone`**：这仍是**唯一能真正绕开 dropper 判据**的路（微软原话
+  "no such issue with programs created without the onefile option"），
+  但要在 `ModAssets/` 下摊一个 71 MB 的目录并改 C# 路径解析。**仍备案，未启用。**
+
+> ⚠ **本节不承诺"不再报毒"。** 高熵压缩载荷是 onefile 的固有形态，与加壳同形这件事
+> 改不掉；上面做的是把**能填的、零代价的特征**填掉。真被报了，处置顺序仍见 §9 那张表。
+
+**复验结果（2026-12-14，用户重新上传 VT）**：新产物 `c74db1cc…` 从旧版 **5/68** 变为
+**4/40**；Symantec / McAfee / Elastic / 旧版 TACHYON 共 4 家不再报。剩余 4 家：
+Microsoft `Trojan:Win32/Wacatac.C!ml`（新出现）、SecureAge `Malicious`、
+Tamiza `ML:Win64/Generic.T5`、Trapmine `Malicious.high.ml.score` —— **全是通用/ML 类，
+无一命中真实特征码**。（分母 40 vs 68 是因为 30 多家 `Timeout`，两次样本集不完全一致。）
+**已决定到此为止**：再压只能上 `--standalone`，代价不划算；纯 ML 厂商也无误报申诉通道。
 
 ### 顺带一句：C# 端才是软柿子
 

@@ -23,6 +23,7 @@
 | **日志规约与排障**（「慢 / 卡住 / 没回复」先看这里） | [`logging.md`](logging.md) |
 | **C# 侧铁律**：IL2CPP 转型 / 裸指针 / 线程 / 数据源 / 本地化（**写 C# 前必读**） | [`csharp-iron-laws.md`](csharp-iron-laws.md) |
 | **UI 工作流**：预制件 → AB → 部署 → 验证；气泡行距与富文本 | [`ui-workflow.md`](ui-workflow.md) |
+| **Unity MCP 通用接入**：同一端点给 DSH / Codex / OpenCode 等所有 MCP 客户端用；前置条件与疑难排查 | [`unity-mcp.md`](unity-mcp.md) |
 | **功能实现要点**：剧情窗按钮 / 自主交互十道闸 / 工具文档分层 | [`design-notes.md`](design-notes.md) |
 | **官方 API 与反编速查**：本机路径 / API 层级 / 反编方法 | [`api-reference.md`](api-reference.md) |
 

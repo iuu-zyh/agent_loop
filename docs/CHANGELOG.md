@@ -7,6 +7,153 @@
 - 改善工具和思考文字的可读性，修复「可做的事」侧栏滚动内容越界。
 - 更新「须知」的入门说明和公告，采用随模组安装的目录版服务。
 
+## 2026-12-15 · 对话窗组件迁入预制件（预制件管外观，代码只管逻辑）
+
+- 为什么：对话窗里有一批节点是 C# 在 `Init`/`Show` 里运行期现搭的 —— 右侧「可做的事」侧边栏
+  （`ToolPanel`）、左侧「修改压缩纪要」面板（`CompactEditPanel`）、顶栏「须知」钮（`NoticeButton`）、
+  @ 候选浮层（`MentionPickPanel`）、图片附件预览条（`ImageAttachPreview`）、「↓ 新消息」浮钮
+  （`ChatUiBuilder.MakeNewMsgButton`）、内心思量/压缩纪要折叠行（`ThinkGroup`/`SummaryGroup`）。
+  外观散在代码里，预制件里看不见，改配色/尺寸要重编译；也与 `NoticePanel` 刚做完的
+  「预制件是唯一外观真源」不一致。
+- 预制件：新增 `scripts/dev/prefab_patch_chat_components.py`（幂等、自带 verify、占 889 号段），
+  往 `UIChatAi.prefab` 补了 234 个对象（文档 264 → 498）：
+  - `BG/NoticeBtn`、`BG/ToolBtn`（克隆 CompactBtn，出厂隐藏，x 分别 -321.8 / -249.8）；
+  - `BG/ToolSidePanel`（300 宽，顶边 760，Head/Title/Close + Scroll/Viewport/Content + 滚动条 +
+    `Templates/Row`,`Group`）；Scroll 透明命中层 α=1/255，Viewport 修成满铺并带 RectMask2D；
+  - `BG/CompactEditPanel`（600 宽，Head/标题/Close + Field(RectMask2D)/EditInput（克隆 ChatInput，
+    MultiLineNewline / 20000 字）+ Status + Send）；Field 改为四边拉伸；
+  - `BG/Scroll/NewMsgBtn`、`BG/Input/MentionPick`（Row 模板）、`BG/Input/AttachPreview`（Thumb 模板）、
+    `BG/Templates/ThinkGroup`、`BG/Templates/SummaryGroup`。
+- C#：`ChatWindowRefs` 加 23 个字段；`AbChatPanel.CollectRefs` 取全部新路径（可选节点日志同步扩）；
+  `ToolPanel` / `CompactEditPanel` / `MentionPickPanel` / `ImageAttachPreview` / `NoticeButton` 改成
+  `Bind` 预制件节点、克隆模板行，删除运行期建树/克隆按钮/克隆输入框的代码
+  （`ToolPanel.cs` 651→370 行、`CompactEditPanel.cs` 753→470 行）；
+  `ThinkGroup`/`SummaryGroup` 从 `ChatTemplates`（预制件模板）实例化；`ChatWindow.Init` 只做绑定；
+  `RefreshNewMsgBadge` 直接用 `_r.NewMsgButton`；删除 `ChatUiBuilder.MakeNewMsgButton`。
+- 测试：`tests/test_chat_components_contract.py`（新增 45 条：节点齐全/出厂隐藏/几何/组件类型/
+  模板结构/补丁幂等/CollectRefs/Refs 字段/面板不现搭/Init 绑定）；改写
+  `test_tool_sidebar_contract.py`、`test_compaction_ui_contract.py`、`test_mention_pick_contract.py`、
+  `test_new_msg_button_contract.py` 中绑定到旧源码字符串的断言为预制件断言；
+  `scripts/dev/mutate_check_tool_sidebar.py` 的 8 处变异目标同步到 `Bind`/补丁脚本。
+- AB 重打：4 bundle、依赖数 0，`uichatai.ab` 文件 md5 `a6882ebc…`；三处部署 md5 一致；
+  Release DLL（md5 `f1b731f7…`）部署完成。注意：**本次未实机**。
+
+## 2026-12-15 · 须知面板 UI 优化：干净底图 + 卡片代码拆分 + 多状态渲染
+
+- 为什么：上一轮渲染出 `UINoticeAi_render.png` 后发现 `panel_bg` 四角的大块墨色云纹正好压在
+  「须知」标题、版本号、页签、✕、页脚和右上「新」标签上，文字被遮得看不清；且预制件内容区是空的，
+  只看预制件发现不了「有内容时长什么样」。
+- 底图：从 `panel_bg.png.png` 复制出 `Assets/art/notice_bg.png`（1448×1086），把四角墨云纹
+  （TL/TR/BL/BR 四块矩形，34px 羽化）用纸纹重绘掉，保留双线外框和宣纸纹理；新 `.meta` guid
+  `3912e8598c144eceab61c9943cc74912`、`assetBundleName: ab/ui/uinoticeai.ab`；
+  `UINoticeAi.prefab` 的 Window.Image 改引用它；`panel_bg.png.png.meta` 清空 bundle 名；
+  `ABBuildRunner` 改登记 `NoticeBgPath = Assets/art/notice_bg.png`。
+- 卡片逻辑拆出 `csharp/UI/NoticeCards.cs`（318 行，只依赖 Unity + NoticeContentCore/Theme）：
+  `NoticePanel.cs` 从 1235 行降到 657 行；面板调 `NoticeCards.Fill(r.Content, tab, _renderSeenSeq)`。
+  拆出的原因之一是让 AB 工程编辑器预览能编译并运行**同一份真代码**。
+- 预览渲染：`Assets/Editor/UiPreview/`（`UiPrefabPreview.cs` + `UiKit/ChatUiBuilder/BubbleTextCore/
+  Theme/NoticeCore/NoticeContentCore/NoticeCards` 副本 + `PreviewStubs.cs`），菜单
+  「游戏工具/预览/渲染须知两页」「渲染须知更新公告」把预制件实例化到 Screen Space - Camera
+  临时 Canvas、调 `NoticeCards.Fill` 填真实内容后相机渲染到 `Assets/Screenshots/UINoticeAi_guide.png`
+  与 `UINoticeAi_updates.png`。副本同步脚本 `scripts/dev/sync_ui_preview.py`。
+- 视觉核对（1440×1280 渲染）：新底图无角饰后标题/页签/✕/页脚/「新」标签全部清晰可读；
+  使用须知页段落卡（标题/正文/青瓷竖条）、更新公告页版本头（更新时间/作者/「新」标签）与编号条目卡
+  排版正常。已知小瑕疵：卡片外壳用的 12×12 透明圆角九宫格被双线性放大后，卡片四角有灰白过渡斑
+  （不影响阅读，属皮肤细节，暂不动）。
+- 测试：`test_notice_panel_contract.py` 底图 guid 改为 `notice_bg`；`test_theme_contract.py`
+  宣纸主题存在性检查同时看 `NoticePanel.cs` 与 `NoticeCards.cs`；全量 2520 passed, 4 skipped。
+  （`test_team_tool_contract.py::test_dialog_shell_exists_for_every_window_id` 为本轮之前已知失败。）
+- AB 重打：4 bundle、依赖数 0、`uinoticeai.ab` hash=`441c5134…`，manifest Assets = prefab +
+  `Assets/art/notice_bg.png`；三处部署 md5 一致（文件 md5 `3cce3136…`）；Release DLL 部署完成。
+  注意：**本次未实机**。
+
+## 2026-12-15 · Unity MCP 补回截图入口 + UINoticeAi 视觉核对
+
+- 为什么：想用 MCP 截 `UINoticeAi.prefab` 的实际渲染，发现截图链路断了。根因是**服务端与
+  Unity 插件版本不同步**：服务端是 `uvx --from "mcpforunityserver>=0.0.0a0"` 从 PyPI 拉的
+  上游原版 10.3.0，把 `manage_scene` 的 `screenshot` 挪到了 `manage_camera`
+  （`manage_scene.py` 的 `action` 是 `Literal[11 项]`，注释写明 "use manage_camera"）；
+  而 Unity 侧 2020.3 适配（`UNITY_2020.3_BACKPORT.md` §二）把上游 `Editor/Tools/Cameras/`
+  整体删了（含 `ManageCamera`）⇒ 服务端转发 `manage_camera` 时 `CommandRegistry` 查无
+  handler。
+- 修复（只改 Unity 侧，服务端不动）：新增 `Editor/Tools/ManageCamera.cs`
+  （`[McpForUnityTool("manage_camera", AutoRegister=false)]`，仅 `ping` /
+  `screenshot` / `screenshot_multiview`；后两者把参数转给 `ManageScene.HandleCommand`，
+  multiview 追加 `batch=surround` + `includeImage=true`，不引入 Cinemachine 依赖），
+  补 `.meta`、加进 `MCPForUnity.Editor.csproj`、`UNITY_2020.3_BACKPORT.md` 记第七节。
+  用 Unity 2020.3 自带 Roslyn `-langversion:8.0` 编整个 Editor 插件 0 错误。
+- 截图：Scene View 只画 UGUI 线框不画 overlay 图形（3D 视角），改用临时 Editor 预览脚本
+  `Assets/Editor/UiPreview/UiPrefabPreview.cs`：实例化到 Screen Space - Camera 的临时 Canvas，
+  `cam.Render()` → RenderTexture → `Assets/Screenshots/UINoticeAi_render.png`。
+  渲染图核对：宣纸底、标题/版本号/页签/下划线/发丝线/✕ 的位置字号颜色与旧 `BuildTemplate` 一致。
+- ⚠ 坑：在预制件隔离模式里临时 `SetActive(true)` 截完图，Unity 的「自动保存」把 Dim/Window
+  写回了预制件；已重新隔离打开、设回关闭并保存，文件恢复到 46192 B，35 条契约测试全绿。
+
+## 2026-12-14 · 须知面板改真预制件（UINoticeAi.prefab，第 4 个 AB bundle）
+
+- 为什么：`docs/features/ui-build-source.md` §五待办 —— `NoticePanel` 声明 `PrefabKey="UINoticeAi"`、
+  走 `g.ui.OpenUI()`，但 `Assets/Resources/UI/` 下没有这个预制件；它每次运行期
+  `BuildTemplate()` 现搭一棵树（1235 行文件里的一大半）再用 `ModAbRes.PutRuntimePrefab` 塞资源表。
+  同一份界面两套定义（代码树 vs 真预制件）必然漂移，且没法用 Unity MCP 直接改。
+- 做法（全程 Unity MCP，`127.0.0.1:8090`）：`manage_gameobject create` 建 19 个节点 →
+  `manage_components set_property` 设锚点/尺寸/字号/颜色/Button/ScrollRect/VLG/CSF →
+  `manage_gameobject modify set_active=false` 关 Dim/Window →
+  `manage_prefabs create_from_gameobject` 落成 `Assets/Resources/UI/UINoticeAi.prefab`
+  （根激活、无 Canvas/CanvasScaler/GraphicRaycaster、全部 layer=5、Window 引用 `panel_bg` 精灵、
+  字体沿用现有三件的内置 Arial）。
+- C# 侧：删 `BuildTemplate`/`TryLoadPaperSprite`/`BuildTitleBar`/`BuildTabs`/`MakeTab`/
+  `BuildScroll`/`BuildFooter`/`NewButton` 一族（约 250 行）与不再被引用的 8 个版面常量；
+  `EnsureResident` 改走 `ModAbRes.EnsureInjected(PrefabKey)`；`ModAbRes.UiPrefabs` 加
+  `UINoticeAi`，顺手删掉已无调用方的 `PutRuntimePrefab`/`LoadFirstSprite`；
+  `UpdateTabVisual` 把页签文案/版本号从 `NoticeContentCore` 写回节点（文案唯一真相不变）；
+  实例装配后补 `UiKit.AuditSoon(..., "Notice")` 自检。
+- 打包：`ABBuildRunner` 新增 `ab/ui/uinoticeai.ab`（`UINoticeAi.prefab` + `panel_bg.png.png`）；
+  底图从 chat 包挪来 —— 同一张图只能属于一个 bundle，同包才能自包含零依赖。
+  `panel_bg` 原先只有 `NoticePanel.LoadFirstSprite` 在取，删除该调用后挪包不影响 chat。
+- 验证：MCP 菜单重打 AB → 日志 `索引内 bundle 数 = 4`、四个包 `依赖数=0`，
+  `uinoticeai.ab` hash=`9e5b6a2e…`、manifest Assets 含 prefab + panel_bg；三处部署 md5 一致
+  （`uinoticeai.ab` `4908bc31…`）；C# Debug/Release 0 错；`test_notice_panel_contract.py`
+  7 条引用已删方法的断言改写为对预制件的断言（无 Canvas 三件套/根活子关/层全 5/
+  透明点击区 α=1/255 且 Transition=None/Scroll 命中区+RectMask2D/ScrollRect 引用有效/
+  底图引用/runner 登记）。注意：**本次未实机**，需重启游戏看须知面板能否正常打开与滚动。
+
+## 2026-12-14 · 发行 exe 降杀软误报（元数据 / 图标 / 解包目录）
+
+- 为什么：VT 上 `44bbd9c8…`（18.02 MB）被 **5/68** 家标记。逐家看全是 ML/启发式 ——
+  Symantec `ML.Attribute.HighConfident`、TACHYON `ML:Win64/Generic.T5`、
+  Trapmine `Malicious.high.ml.score`、Elastic「恶意(高自信)」、McAfee 的通用族名
+  `Win/Malwarex.EFG`。**没有一家命中真实木马特征码** ⇒ 触发点不是"内容有毒"，
+  是"形态可疑"。这个区分决定了改**形态**有用、改**代码**没用。
+- 当时产物形态（逐条都是 ML 输入特征）：`.rdata` 18.7 MB / 熵 **7.998**；资源表**只有**
+  `MANIFEST`（无 VERSIONINFO、无 ICON）；无签名；导入表仅 2 个 DLL；manifest 里还是
+  Nuitka 占位名 `Mini`。
+- 改动（`scripts/build_exe_nuitka.py`）：① 六件套 PE 元数据
+  （company/product/file-version/product-version/file-description/copyright）；
+  ② `--windows-icon-from-ico=docs/images/app.ico`（6 尺寸）；
+  ③ `--onefile-tempdir-spec={CACHE_DIR}/{PRODUCT}/{VERSION}` + `--onefile-cache-mode=cached`
+  —— 消除"每次启动往随机 `%TEMP%` 丢一个 exe + 一堆文件再执行"的 dropper 行为
+  （正是微软在 Nuitka #3842 里给的判据原话）。
+- **三个实测得来的硬限制**：① `--company-name`/`--product-name` **只能 ASCII** ——
+  中文会让 Nuitka 写进 UTF-8 无 BOM 的 `build_definitions.h`，cl 按 cp936 读 →
+  `error C2001: 常量中有换行符`，构建失败；`CFLAGS=/utf-8` 与 `CL=/utf-8` 均无效。
+  `--file-description`/`--copyright` 走 ctypes UTF-16 路径，**中文没问题**。
+  ② 缓存复用按**逐文件 CRC32** 校验（实测：篡改缓存里的提示词，重启后自动写回原文），
+  所以"改了代码没升版本号也不会跑到旧内容"。③ 并发冷启动安全（4 进程同时冷启无冲突）。
+- 加 `verify_metadata()` 构建后自检：资源表必须有 `RT_VERSION`(+`RT_ICON`)、
+  且 CompanyName/FileDescription 的 UTF-16 字节真的在产物里，**不合格即构建失败**。
+  理由与 AB 那次"日志说 done、实际打出空包"同源 —— 这些参数删了产物照样能跑。
+- 验证：新产物 `c74db1cc…`（19.44 MB），资源 `{3,14,16,24}`，VERSIONINFO 八字段齐全
+  且中文描述正确；`--selftest` exit 0，`data_root` 已是
+  `C:\Users\<用户>\AppData\Local\BahuangAgent\1.2.5\agent_loop`（不再是随机 `Temp\onefile_*`）；
+  缓存的 prompts 里**无 .py/.pyc**（源码保护不受影响）；泄漏闸三项判据全清；
+  已部署游戏目录 + 编辑器工程两处（md5 一致）。
+- 新增契约测试 6 条（`test_pack_backend_contract.py` ⑥ 段），把"参数被删/被改成
+  易变占位符/自检变哑"三种情形钉死。全量 pytest **2565 passed, 7 skipped, 1 failed**
+  （那 1 个是既有的 `test_dialog_shell_exists_for_every_window_id`，读游戏 Excel，与本次无关）。
+- ⚠ **不承诺"不再报毒"**：高熵压缩载荷是 onefile 固有形态，与加壳同形这件事改不掉。
+  本节做的是把**能填的、零代价的特征**填掉。真被报了，处置顺序见 PACKAGING.md §9。
+  `--standalone` 仍是唯一能真正绕开该判据的路（微软原话），仍备案未启用。
+
 ## 2026-12-12 · 通讯录关系人称 / 死亡误判 / 临时页加载中（fix/contact-relation-and-dead-gate）
 
 - 为什么：用户报五件事 —— ① 我是某 NPC 的师父，通讯录他那一行却写「师傅」（人称反了，其余关系同理）；
